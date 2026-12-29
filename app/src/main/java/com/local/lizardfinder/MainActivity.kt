@@ -140,6 +140,9 @@ fun LizardFinderScreen() {
             val photos = if (manualFolderUri != null) {
                 try {
                     galleryRepo.loadTreePhotos(manualFolderUri!!).also { manualFolderPhotos = it }
+                } catch (e: Exception) {
+                    statusText = "Klasör okunamadı: " + (e.message ?: e.javaClass.simpleName)
+                    emptyList()
                 } finally {
                     isLoadingFolder = false
                 }
