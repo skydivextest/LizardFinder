@@ -36,20 +36,15 @@ import com.local.lizardfinder.ai.ClipEngine
 import com.local.lizardfinder.ai.HighRecallMatcher
 import com.local.lizardfinder.ai.SearchMatch
 import com.local.lizardfinder.data.AppDatabase
-import com.local.lizardfinder.data.PhotoEmbeddingEntity
 import com.local.lizardfinder.media.GalleryCategory
-import com.local.lizardfinder.media.GalleryRepository
 import com.local.lizardfinder.media.GalleryPhoto
+import com.local.lizardfinder.media.GalleryRepository
+import com.local.lizardfinder.service.IndexingService
+import com.local.lizardfinder.service.IndexingState
 import com.local.lizardfinder.update.AppUpdate
 import com.local.lizardfinder.update.UpdateChecker
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -104,7 +99,23 @@ fun LizardFinderScreen() {
     var isSearching by remember { mutableStateOf(false) }
     var indexedCount by remember { mutableIntStateOf(0) }
     var totalGalleryCount by remember { mutableIntStateOf(0) }
-    var indexingJob by remember { mutableStateOf<Job?>(null) }
+    val serviceState by IndexingState.progress.collectAsState()
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    LaunchedEffect(serviceState) {
+        if (serviceState.hasUpdate) {
+            isIndexing = serviceState.isRunning
+            indexedCount = serviceState.indexedCount
+            if (serviceState.totalCount > 0) {
+                totalGalleryCount = serviceState.totalCount
+            }
+            if (serviceState.statusText.isNotBlank()) {
+                statusText = serviceState.statusText
+            }
+        }
+    }
     var matches by remember { mutableStateOf<List<SearchMatch>>(emptyList()) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
@@ -130,7 +141,6 @@ fun LizardFinderScreen() {
             selectedIds = emptySet()
         }
     }
-
 
     LaunchedEffect(Unit) {
         availableUpdate = UpdateChecker.checkForUpdate()
@@ -305,102 +315,24 @@ fun LizardFinderScreen() {
                 Button(
                     enabled = !isSearching && !isLoadingFolder,
                     onClick = {
-                        indexingJob = scope.launch {
-                            isIndexing = true
-                            val batch = mutableListOf<PhotoEmbeddingEntity>()
-                            var wasCancelled = false
-                            var skipped = 0
-                            try {
-                                statusText = "Aşama 1: Model yükleniyor..."
-                                if (!clipEngine.initialize()) {
-                                    statusText = "Model yüklenemedi (dosyaları kontrol edin)."
-                                    return@launch
-                                }
-
-                                statusText = "Aşama 2: Galeri listesi okunuyor..."
-                                val allPhotos = manualFolderPhotos ?: galleryRepo.loadAllPhotos(category = selectedCategory)
-                                totalGalleryCount = allPhotos.size
-                                val existingIds = db.photoEmbeddingDao().getAllIds().toSet()
-                                indexedCount = allPhotos.count { it.mediaId in existingIds }
-
-                                val toIndex = allPhotos.filter { it.mediaId !in existingIds }
-                                if (toIndex.isEmpty()) {
-                                    statusText = "Seçili kategorideki tüm fotoğraflar zaten indekslenmiş."
-                                    return@launch
-                                }
-
-                                // Decode + ONNX inference run in bounded pairs to overlap I/O and model work.
-                                for (chunk in toIndex.chunked(2)) {
-                                    if (!isActive) {
-                                        wasCancelled = true
-                                        break
-                                    }
-                                    statusText = "Paralel taranıyor: " + (indexedCount + 1) + "–" +
-                                        (indexedCount + chunk.size) + " / " + totalGalleryCount
-                                    val results = coroutineScope {
-                                        chunk.map { photo ->
-                                            async(Dispatchers.IO) {
-                                                try {
-                                                    val buffer = clipEngine.prepareImageBuffer(photo.contentUri)
-                                                        ?: return@async null
-                                                    val vector = clipEngine.encodePreparedBuffer(buffer)
-                                                        ?: return@async null
-                                                    PhotoEmbeddingEntity.fromFloatArray(
-                                                        photo.mediaId, photo.contentUri.toString(),
-                                                        photo.displayName, photo.dateModified, vector
-                                                    )
-                                                } catch (ce: CancellationException) {
-                                                    throw ce
-                                                } catch (_: Exception) {
-                                                    null
-                                                }
-                                            }
-                                        }.awaitAll()
-                                    }
-                                    val successful = results.filterNotNull()
-                                    skipped += chunk.size - successful.size
-                                    batch.addAll(successful)
-                                    indexedCount += successful.size
-                                    statusText = "Taranıyor: " + indexedCount + " / " + totalGalleryCount +
-                                        (if (skipped > 0) " (atlanan: " + skipped + ")" else "")
-                                    if (batch.size >= 30) {
-                                        db.photoEmbeddingDao().upsertAll(batch.toList())
-                                        batch.clear()
-                                    }
-                                }
-                            } catch (_: CancellationException) {
-                                wasCancelled = true
-                            } catch (e: Exception) {
-                                statusText = "Genel hata: " + (e.message ?: "bilinmeyen")
-                            } finally {
-                                withContext(NonCancellable) {
-                                    try {
-                                        if (batch.isNotEmpty()) {
-                                            db.photoEmbeddingDao().upsertAll(batch.toList())
-                                            batch.clear()
-                                        }
-                                        val currentPhotos = manualFolderPhotos ?: galleryRepo.loadAllPhotos(category = selectedCategory)
-                                        val savedIds = db.photoEmbeddingDao().getAllIds().toSet()
-                                        indexedCount = currentPhotos.count { it.mediaId in savedIds }
-                                        statusText = if (wasCancelled) {
-                                            "Durduruldu. İndekslenen: " + indexedCount + " / " + totalGalleryCount +
-                                                " (atlanan: " + skipped + ")"
-                                        } else {
-                                            "Tamamlandı. İndekslenen: " + indexedCount + " / " + totalGalleryCount +
-                                                " (atlanan: " + skipped + ")"
-                                        }
-                                    } catch (e: Exception) {
-                                        statusText = "İndeks kaydedilemedi: " + (e.message ?: e.javaClass.simpleName)
-                                    } finally {
-                                        isIndexing = false
-                                    }
-                                }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) {
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }
                         }
+                        isIndexing = true
+                        statusText = "Arka plan servisi başlatılıyor..."
+                        IndexingService.start(context, selectedCategory, manualFolderUri)
                     }
                 ) { Text("Galeriyi İndeksle") }
             } else {
-                OutlinedButton(onClick = { indexingJob?.cancel() }) { Text("Durdur") }
+                OutlinedButton(onClick = {
+                    IndexingService.stop(context)
+                    statusText = "Durduruluyor..."
+                }) { Text("Durdur") }
             }
 
             Button(
