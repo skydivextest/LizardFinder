@@ -325,19 +325,24 @@ fun LizardFinderScreen() {
                                 statusText = "Genel hata: " + (e.message ?: "bilinmeyen")
                             } finally {
                                 withContext(NonCancellable) {
-                                    if (batch.isNotEmpty()) {
-                                        db.photoEmbeddingDao().upsertAll(batch.toList())
-                                        batch.clear()
+                                    try {
+                                        if (batch.isNotEmpty()) {
+                                            db.photoEmbeddingDao().upsertAll(batch.toList())
+                                            batch.clear()
+                                        }
+                                        val saved = db.photoEmbeddingDao().count()
+                                        indexedCount = saved
+                                        val errHint = if (skipped > 0 && clipEngine.lastError != null) " | " + clipEngine.lastError else ""
+                                        statusText = if (wasCancelled) {
+                                            "Durduruldu. Kayıtlı: " + saved + " (atlanan: " + skipped + ")" + errHint
+                                        } else {
+                                            "Tamamlandı. Kayıtlı: " + saved + " (atlanan: " + skipped + ")" + errHint
+                                        }
+                                    } catch (e: Exception) {
+                                        statusText = "İndeks kaydedilemedi: " + (e.message ?: e.javaClass.simpleName)
+                                    } finally {
+                                        isIndexing = false
                                     }
-                                    val saved = db.photoEmbeddingDao().count()
-                                    indexedCount = saved
-                                    val errHint = if (skipped > 0 && clipEngine.lastError != null) " | " + clipEngine.lastError else ""
-                                    statusText = if (wasCancelled) {
-                                        "Durduruldu. Kayıtlı: " + saved + " (atlanan: " + skipped + ")" + errHint
-                                    } else {
-                                        "Tamamlandı. Kayıtlı: " + saved + " (atlanan: " + skipped + ")" + errHint
-                                    }
-                                    isIndexing = false
                                 }
                             }
                         }
@@ -447,6 +452,7 @@ fun LizardFinderScreen() {
                     onClick = {
                         scope.launch {
                             isSearching = true
+                        try {
                             val uris = matches
                                 .filter { it.photo.mediaId in selectedIds }
                                 .map { Uri.parse(it.photo.contentUri) }
@@ -457,7 +463,11 @@ fun LizardFinderScreen() {
                                 Toast.LENGTH_LONG
                             ).show()
                             statusText = count.toString() + " fotoğraf albüme kopyalandı."
+                        } catch (e: Exception) {
+                            statusText = "Albüme kopyalama hatası: " + (e.message ?: e.javaClass.simpleName)
+                        } finally {
                             isSearching = false
+                        }
                         }
                     }
                 ) {
