@@ -101,6 +101,8 @@ fun LizardFinderScreen() {
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             } catch (_: SecurityException) { }
+            isLoadingFolder = true
+            manualFolderPhotos = null
             manualFolderUri = uri
             manualFolderName = uri.lastPathSegment?.substringAfterLast(':') ?: "Seçilen klasör"
             matches = emptyList()
@@ -115,6 +117,7 @@ fun LizardFinderScreen() {
     var manualFolderUri by remember { mutableStateOf<Uri?>(null) }
     var manualFolderPhotos by remember { mutableStateOf<List<GalleryPhoto>?>(null) }
     var manualFolderName by remember { mutableStateOf<String?>(null) }
+    var isLoadingFolder by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Sürüm: v" + BuildConfig.VERSION_NAME + " — Hazır") }
     var isIndexing by remember { mutableStateOf(false) }
     var isSearching by remember { mutableStateOf(false) }
@@ -135,8 +138,13 @@ fun LizardFinderScreen() {
     LaunchedEffect(hasPermission, selectedCategory, manualFolderUri) {
         if (hasPermission && !isIndexing) {
             val photos = if (manualFolderUri != null) {
-                galleryRepo.loadTreePhotos(manualFolderUri!!).also { manualFolderPhotos = it }
+                try {
+                    galleryRepo.loadTreePhotos(manualFolderUri!!).also { manualFolderPhotos = it }
+                } finally {
+                    isLoadingFolder = false
+                }
             } else {
+                isLoadingFolder = false
                 manualFolderPhotos = null
                 galleryRepo.loadAllPhotos(category = selectedCategory)
             }
@@ -244,7 +252,7 @@ fun LizardFinderScreen() {
             verticalAlignment = Alignment.CenterVertically
         ) {
             OutlinedButton(
-                enabled = !isIndexing && !isSearching,
+                enabled = !isIndexing && !isSearching && !isLoadingFolder,
                 onClick = { folderPicker.launch(null) }
             ) { Text("Klasör Seç") }
             if (manualFolderUri != null) {
@@ -260,7 +268,7 @@ fun LizardFinderScreen() {
         }
         if (manualFolderUri != null) {
             Text(
-                "Manuel klasör: " + (manualFolderName ?: "Seçilen klasör"),
+                if (isLoadingFolder) "Klasör taranıyor..." else "Manuel klasör: " + (manualFolderName ?: "Seçilen klasör"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary
             )
@@ -291,7 +299,7 @@ fun LizardFinderScreen() {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!isIndexing) {
                 Button(
-                    enabled = !isSearching,
+                    enabled = !isSearching && !isLoadingFolder,
                     onClick = {
                         indexingJob = scope.launch {
                             isIndexing = true
@@ -392,7 +400,7 @@ fun LizardFinderScreen() {
             }
 
             Button(
-                enabled = !isSearching && !isIndexing,
+                enabled = !isSearching && !isIndexing && !isLoadingFolder,
                 onClick = {
                     scope.launch {
                         isSearching = true
