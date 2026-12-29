@@ -35,6 +35,7 @@ import com.local.lizardfinder.ai.HighRecallMatcher
 import com.local.lizardfinder.ai.SearchMatch
 import com.local.lizardfinder.data.AppDatabase
 import com.local.lizardfinder.data.PhotoEmbeddingEntity
+import com.local.lizardfinder.media.GalleryPhoto
 import com.local.lizardfinder.media.GalleryRepository
 import com.local.lizardfinder.update.AppUpdate
 import com.local.lizardfinder.update.UpdateChecker
@@ -42,9 +43,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.nio.FloatBuffer
+
+private data class PreparedPhoto(
+    val photo: GalleryPhoto,
+    val buffer: FloatBuffer
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -87,6 +95,7 @@ fun LizardFinderScreen() {
     var query by remember { mutableStateOf("lizard") }
     var albumName by remember { mutableStateOf("Lizards") }
     var threshold by remember { mutableFloatStateOf(0.50f) }
+    var onlyCamera by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Sürüm: v" + BuildConfig.VERSION_NAME + " — Hazır") }
     var isIndexing by remember { mutableStateOf(false) }
     var isSearching by remember { mutableStateOf(false) }
@@ -104,10 +113,10 @@ fun LizardFinderScreen() {
         availableUpdate = UpdateChecker.checkForUpdate()
     }
 
-    LaunchedEffect(hasPermission) {
-        if (hasPermission) {
+    LaunchedEffect(hasPermission, onlyCamera) {
+        if (hasPermission && !isIndexing) {
             val existing = db.photoEmbeddingDao().count()
-            val total = galleryRepo.loadAllPhotos().size
+            val total = galleryRepo.loadAllPhotos(onlyCamera = onlyCamera).size
             indexedCount = existing
             totalGalleryCount = total
         }
@@ -166,7 +175,7 @@ fun LizardFinderScreen() {
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -221,10 +230,21 @@ fun LizardFinderScreen() {
                 onValueChange = { threshold = it },
                 valueRange = 0.05f..0.95f
             )
-            Text(
-                "Yüksek eşik sadece en net kertenkeleleri getirir; düşük eşik daha fazlasını yakalar.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = !onlyCamera,
+                onClick = { if (!isIndexing) onlyCamera = false },
+                label = { Text("Tüm Galeri") }
+            )
+            FilterChip(
+                selected = onlyCamera,
+                onClick = { if (!isIndexing) onlyCamera = true },
+                label = { Text("Sadece Kamera") }
             )
         }
 
@@ -237,6 +257,9 @@ fun LizardFinderScreen() {
                             isIndexing = true
                             val batch = mutableListOf<PhotoEmbeddingEntity>()
                             var wasCancelled = false
+                            val preparedChannel = Channel<PreparedPhoto>(capacity = 8)
+                            val workChannel = Channel<GalleryPhoto>(capacity = Channel.UNLIMITED)
+                            var producerJob: Job? = null
                             try {
                                 statusText = "Yapay zeka modeli yükleniyor..."
                                 val ready = clipEngine.initialize()
@@ -245,36 +268,62 @@ fun LizardFinderScreen() {
                                     return@launch
                                 }
 
-                                val allPhotos = galleryRepo.loadAllPhotos()
+                                val allPhotos = galleryRepo.loadAllPhotos(onlyCamera = onlyCamera)
                                 totalGalleryCount = allPhotos.size
                                 val existingIds = db.photoEmbeddingDao().getAllIds().toSet()
                                 indexedCount = existingIds.size
 
                                 val toIndex = allPhotos.filter { it.mediaId !in existingIds }
                                 if (toIndex.isEmpty()) {
-                                    statusText = "Tüm fotoğraflar zaten indekslenmiş."
+                                    statusText = "Seçili klasördeki tüm fotoğraflar zaten indekslenmiş."
                                     return@launch
                                 }
 
-                                statusText = toIndex.size.toString() + " yeni fotoğraf taranıyor..."
-                                for (photo in toIndex) {
+                                statusText = toIndex.size.toString() + " yeni fotoğraf paralel ön yüklemeyle taranıyor..."
+
+                                for (p in toIndex) {
+                                    workChannel.send(p)
+                                }
+                                workChannel.close()
+
+                                // Producer: 2 paralel IO işçisi sıradaki fotoğrafları önceden 224x224 FloatBuffer yapar
+                                producerJob = launch(Dispatchers.IO) {
+                                    val workers = (1..2).map {
+                                        launch {
+                                            for (photo in workChannel) {
+                                                if (!isActive) break
+                                                val buf = clipEngine.prepareImageBuffer(photo.contentUri)
+                                                if (buf != null) {
+                                                    preparedChannel.send(PreparedPhoto(photo, buf))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    workers.forEach { it.join() }
+                                    preparedChannel.close()
+                                }
+
+                                // Consumer: ONNX model disk beklemeden sürekli sıradaki hazır tamponu işler
+                                var doneInSession = 0
+                                for (item in preparedChannel) {
                                     if (!isActive) {
                                         wasCancelled = true
                                         break
                                     }
-                                    val vec = clipEngine.encodeImage(photo.contentUri) ?: continue
+                                    val vec = clipEngine.encodePreparedBuffer(item.buffer) ?: continue
                                     batch.add(
                                         PhotoEmbeddingEntity.fromFloatArray(
-                                            photo.mediaId,
-                                            photo.contentUri.toString(),
-                                            photo.displayName,
-                                            photo.dateModified,
+                                            item.photo.mediaId,
+                                            item.photo.contentUri.toString(),
+                                            item.photo.displayName,
+                                            item.photo.dateModified,
                                             vec
                                         )
                                     )
+                                    doneInSession += 1
                                     indexedCount += 1
-                                    statusText = "Taranıyor: " + indexedCount + " / " + totalGalleryCount
-                                    if (batch.size >= 10) {
+                                    statusText = "Taranıyor: " + doneInSession + " / " + toIndex.size
+                                    if (batch.size >= 25) {
                                         db.photoEmbeddingDao().upsertAll(batch.toList())
                                         batch.clear()
                                     }
@@ -284,6 +333,9 @@ fun LizardFinderScreen() {
                             } catch (e: Exception) {
                                 statusText = "Hata: " + (e.message ?: "bilinmeyen")
                             } finally {
+                                producerJob?.cancel()
+                                workChannel.close()
+                                preparedChannel.close()
                                 withContext(NonCancellable) {
                                     if (batch.isNotEmpty()) {
                                         db.photoEmbeddingDao().upsertAll(batch.toList())
@@ -292,9 +344,9 @@ fun LizardFinderScreen() {
                                     val saved = db.photoEmbeddingDao().count()
                                     indexedCount = saved
                                     statusText = if (wasCancelled) {
-                                        "Durduruldu. Kayıtlı: " + saved + " / " + totalGalleryCount
+                                        "Durduruldu. Kayıtlı: " + saved
                                     } else {
-                                        "Tamamlandı. Kayıtlı: " + saved + " / " + totalGalleryCount
+                                        "Tamamlandı. Kayıtlı: " + saved
                                     }
                                     isIndexing = false
                                 }
@@ -355,7 +407,8 @@ fun LizardFinderScreen() {
         }
 
         if (totalGalleryCount > 0) {
-            val overallProgress = (indexedCount.toFloat() / totalGalleryCount.toFloat()).coerceIn(0f, 1f)
+            val denom = totalGalleryCount.coerceAtLeast(1)
+            val overallProgress = (indexedCount.toFloat() / denom.toFloat()).coerceIn(0f, 1f)
             val progressPct = (overallProgress * 100).toInt()
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 LinearProgressIndicator(
