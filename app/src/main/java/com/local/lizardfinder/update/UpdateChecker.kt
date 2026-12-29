@@ -64,6 +64,10 @@ object UpdateChecker {
                 readTimeout = 60000
                 instanceFollowRedirects = true
             }
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                conn.disconnect()
+                return@withContext false
+            }
             val total = conn.contentLength.toLong().coerceAtLeast(1L)
             var downloaded = 0L
             conn.inputStream.use { input ->
@@ -77,6 +81,10 @@ object UpdateChecker {
                         onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
                     }
                 }
+            }
+            if (downloaded <= 0L || !apkFile.exists() || apkFile.length() != downloaded) {
+                apkFile.delete()
+                return@withContext false
             }
             withContext(Dispatchers.Main) {
                 val uri = FileProvider.getUriForFile(

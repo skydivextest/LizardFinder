@@ -83,15 +83,18 @@ class GalleryRepository(private val context: Context) {
 
             val destUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: continue
             try {
-                resolver.openInputStream(sourceUri)?.use { input ->
-                    resolver.openOutputStream(destUri)?.use { output ->
-                        input.copyTo(output)
-                    }
+                val input = resolver.openInputStream(sourceUri)
+                    ?: throw IllegalStateException("Kaynak fotoğraf açılamadı")
+                val output = resolver.openOutputStream(destUri)
+                    ?: throw IllegalStateException("Hedef dosya oluşturulamadı")
+                input.use { source ->
+                    output.use { target -> source.copyTo(target) }
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    values.clear()
-                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                    resolver.update(destUri, values, null, null)
+                    val readyValues = ContentValues().apply {
+                        put(MediaStore.Images.Media.IS_PENDING, 0)
+                    }
+                    resolver.update(destUri, readyValues, null, null)
                 }
                 copied++
             } catch (_: Exception) {

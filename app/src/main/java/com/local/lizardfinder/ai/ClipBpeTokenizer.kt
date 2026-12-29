@@ -19,7 +19,7 @@ class ClipBpeTokenizer(context: Context) {
     private val contextLength = 77
 
     private val tokenRegex = Regex(
-        "<\\|startoftext\\|>|<\\|endoftext\\|>|'s|'t|'re|'ve|'m|'ll|'d|[\\p{L}]+|[\\p{N}]|[^\\s\\p{L}\\p{N}]+",
+        "<\\|startoftext\\|>|<\\|endoftext\\|>|'s|'t|'re|'ve|'m|'ll|'d|[\\p{L}]+|[\\p{N}]+|[^\\s\\p{L}\\p{N}]+",
         RegexOption.IGNORE_CASE
     )
 
@@ -78,7 +78,7 @@ class ClipBpeTokenizer(context: Context) {
         cache[token]?.let { return it }
         if (token.isEmpty()) return ""
 
-        var word = token.dropLast(1).map { it.toString() } + listOf("\${token.last()}</w>")
+        var word = token.dropLast(1).map { it.toString() } + listOf(token.last() + "</w>")
         if (word.size == 1) {
             val single = word[0]
             cache[token] = single
