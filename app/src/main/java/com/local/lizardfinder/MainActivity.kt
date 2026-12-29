@@ -360,34 +360,49 @@ fun LizardFinderScreen() {
                 onClick = {
                     scope.launch {
                         isSearching = true
-                        statusText = "Arama hazırlanıyor..."
-                        val ready = clipEngine.initialize()
-                        if (!ready) {
-                            statusText = "Model yüklenemedi."
-                            isSearching = false
-                            return@launch
-                        }
-                        val tok = tokenizer ?: withContext(Dispatchers.IO) {
-                            ClipBpeTokenizer(context)
-                        }.also { tokenizer = it }
+                        try {
+                            val cleanQuery = query.trim()
+                            if (cleanQuery.isEmpty()) {
+                                statusText = "Önce aranacak bir ifade yazın."
+                                return@launch
+                            }
+                            statusText = "Arama hazırlanıyor..."
+                            if (!clipEngine.initialize()) {
+                                statusText = "Model yüklenemedi: " + (clipEngine.lastError ?: "dosyaları kontrol edin")
+                                return@launch
+                            }
+                            val tok = tokenizer ?: withContext(Dispatchers.IO) {
+                                ClipBpeTokenizer(context)
+                            }.also { tokenizer = it }
 
-                        val posPrompts = HighRecallMatcher.expandPositivePrompts(query)
-                        val negPrompts = HighRecallMatcher.defaultNegativePrompts
-                        val posVecs = posPrompts.mapNotNull { clipEngine.encodeText(tok.tokenize(it)) }
-                        val negVecs = negPrompts.mapNotNull { clipEngine.encodeText(tok.tokenize(it)) }
+                            val posPrompts = HighRecallMatcher.expandPositivePrompts(cleanQuery)
+                            val negPrompts = HighRecallMatcher.defaultNegativePrompts
+                            val posVecs = posPrompts.mapNotNull { clipEngine.encodeText(tok.tokenize(it)) }
+                            val negVecs = negPrompts.mapNotNull { clipEngine.encodeText(tok.tokenize(it)) }
+                            if (posVecs.isEmpty()) {
+                                statusText = "Arama metni AI modeline dönüştürülemedi."
+                                return@launch
+                            }
 
-                        val allIndexed = db.photoEmbeddingDao().getAll()
-                        indexedCount = allIndexed.size
-                        if (allIndexed.isEmpty()) {
-                            statusText = "Henüz indekslenmiş fotoğraf yok."
+                            val allIndexed = db.photoEmbeddingDao().getAll()
+                            indexedCount = allIndexed.size
+                            if (allIndexed.isEmpty()) {
+                                statusText = "Henüz indekslenmiş fotoğraf yok."
+                                matches = emptyList()
+                                selectedIds = emptySet()
+                                return@launch
+                            }
+                            val found = HighRecallMatcher.findAllMatches(allIndexed, posVecs, negVecs, threshold)
+                            matches = found
+                            selectedIds = found.map { it.photo.mediaId }.toSet()
+                            statusText = found.size.toString() + " eşleşme bulundu (" + allIndexed.size + " fotoğraf içinde)."
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            statusText = "Arama hatası: " + (e.message ?: e.javaClass.simpleName)
+                        } finally {
                             isSearching = false
-                            return@launch
                         }
-                        val found = HighRecallMatcher.findAllMatches(allIndexed, posVecs, negVecs, threshold)
-                        matches = found
-                        selectedIds = found.map { it.photo.mediaId }.toSet()
-                        statusText = found.size.toString() + " eşleşme bulundu (" + allIndexed.size + " fotoğraf içinde)."
-                        isSearching = false
                     }
                 }
             ) {
