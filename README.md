@@ -1,15 +1,20 @@
-# Yerel AI Galeri Bulucu (GitHub'da Otomatik APK Derleme)
+# Yerel AI Galeri Bulucu v2
 
-Bu proje, hiçbir kurulum yapmadan **GitHub Actions** üzerinden `.apk` olarak derlenecek şekilde hazırlanmıştır.
+## Özellikler
+- Çevrimdışı CLIP ViT-B/32 ONNX modeli ve CLIP BPE tokenizer.
+- Geliştirilmiş görsel eşleştirme, küçük önizlemeler ve çok çekirdekli çıkarım.
+- Arama sırasında ilerleme ve durdurma kontrolü.
+- GitHub Releases üzerinden uygulama içi güncelleme kontrolü.
 
-## Nasıl APK Alınır? (3 Adım)
-1. GitHub'da yeni bir repo oluşturun ve bu ZIP içindeki tüm dosyaları (`.github/` gizli klasörü dahil) repoya yükleyin.
-2. Reponun üstündeki **Actions** sekmesine girin. Otomatik başlayan **Build Android APK (Offline CLIP)** işleminin bitmesini bekleyin (yaklaşık 5–10 dakika).
-3. İşlem yeşil tik olduğunda en alttaki **Artifacts** bölümünden `LizardFinder-debug-apk` dosyasını indirip ZIP'ten çıkarın ve `app-debug.apk` dosyasını telefonunuza kurun.
+## APK derleme
+GitHub Actions, her `main` güncellemesinde APK üretir. `Actions` sekmesindeki başarılı çalışmanın `LizardFinder-debug-apk` artifact'ini indir.
 
-> **Önemli not:** Dosyaları GitHub'a web arayüzünden sürüklerken `.github/workflows/build-apk.yml` gizli klasörünün de yüklendiğinden emin olun (veya GitHub'da **Add file -> Create new file** diyerek `.github/workflows/build-apk.yml` yolunu elle oluşturup yapıştırabilirsiniz).
+## Sabit imza ve uygulama içi güncelleme
+Sabit imza anahtarı depoya eklenmez. Herkese açık depoda keystore veya parolalarını tutmak güvenli değildir. Uygulama içi güncellemelerin mevcut kurulumun üzerine yüklenebilmesi için GitHub repository **Settings → Secrets and variables → Actions** bölümüne şu secret'lar eklenmelidir:
 
-## Uygulama Özellikleri
-- Tamamen çevrimdışı (cihaz içi **CLIP ViT-B/32 ONNX** + gerçek **CLIP BPE Tokenizer**).
-- `lizard` yazıldığında çoklu ifade (prompt ensembling) ve pozitif/negatif karşılaştırmayla eşik üzerindeki **tüm** eşleşmeleri getirir.
-- Eşik kaydırıcısı (threshold slider) ve çoklu seçim onay ekranıyla yanlış eşleşmeleri çıkarıp tek tıkla `Pictures/<AlbümAdı>/` klasörüne kopyalar.
+- `ANDROID_SIGNING_KEY_BASE64`: keystore dosyasının Base64 içeriği
+- `ANDROID_SIGNING_KEYSTORE_PASSWORD`: keystore parolası
+- `ANDROID_SIGNING_KEY_ALIAS`: anahtar takma adı
+- `ANDROID_SIGNING_KEY_PASSWORD`: anahtar parolası
+
+Secret'lar tanımlı değilse APK yine derlenir ve artifact olarak sunulur; ancak otomatik Release yayımlanmaz ve farklı derlemelerin imzası aynı olmayabilir. Mevcut uygulamayı güncellemeden önce imza uyumluluğunu doğrula. İmza uyuşmazsa Android üzerine kurulum yapmaz; kaldırıp yeniden kurmak gerekebilir ve uygulama verileri silinebilir.
