@@ -18,20 +18,35 @@ data class GalleryPhoto(
 
 class GalleryRepository(private val context: Context) {
 
-    suspend fun loadAllPhotos(): List<GalleryPhoto> = withContext(Dispatchers.IO) {
+    suspend fun loadAllPhotos(onlyCamera: Boolean = false): List<GalleryPhoto> = withContext(Dispatchers.IO) {
         val photos = mutableListOf<GalleryPhoto>()
         val projection = arrayOf(
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.DISPLAY_NAME,
             MediaStore.Images.Media.DATE_MODIFIED
         )
-        val sortOrder = "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
+        val sortOrder = MediaStore.Images.Media.DATE_MODIFIED + " DESC"
+
+        val selection: String?
+        val selectionArgs: Array<String>?
+        if (onlyCamera) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                selection = MediaStore.Images.Media.RELATIVE_PATH + " LIKE ?"
+                selectionArgs = arrayOf("%DCIM/Camera%")
+            } else {
+                selection = MediaStore.Images.Media.DATA + " LIKE ?"
+                selectionArgs = arrayOf("%/DCIM/Camera/%")
+            }
+        } else {
+            selection = null
+            selectionArgs = null
+        }
 
         context.contentResolver.query(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             projection,
-            null,
-            null,
+            selection,
+            selectionArgs,
             sortOrder
         )?.use { cursor ->
             val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
@@ -40,7 +55,7 @@ class GalleryRepository(private val context: Context) {
 
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idCol)
-                val name = cursor.getString(nameCol) ?: "IMG_$id.jpg"
+                val name = cursor.getString(nameCol) ?: ("IMG_" + id + ".jpg")
                 val dateMod = cursor.getLong(dateCol)
                 val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
                 photos.add(GalleryPhoto(id, uri, name, dateMod))
@@ -56,12 +71,12 @@ class GalleryRepository(private val context: Context) {
         val resolver = context.contentResolver
 
         for (sourceUri in uris) {
-            val fileName = "lizard_${System.currentTimeMillis()}_${copied}.jpg"
+            val fileName = "lizard_" + System.currentTimeMillis() + "_" + copied + ".jpg"
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
                 put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/$safeName")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/" + safeName)
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
             }
