@@ -443,13 +443,14 @@ fun LizardFinderScreen() {
                                 selectedIds = emptySet()
                                 return@launch
                             }
-                            val found = HighRecallMatcher.findAllMatches(
+                            val (found, diag) = HighRecallMatcher.findAllMatchesWithDiagnostics(
                                 filteredIndexed, posVecs, negVecs, threshold
                             )
                             matches = found
                             selectedIds = found.map { it.photo.mediaId }.toSet()
                             statusText = found.size.toString() + " eşleşme bulundu (" +
-                                filteredIndexed.size + " fotoğraf içinde: " + selectedCategory.title + ")."
+                                filteredIndexed.size + " fotoğraf içinde: " + selectedCategory.title + ")." +
+                                if (found.isEmpty()) "\nTeşhis: " + diag.toShortText() else ""
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (e: Exception) {
