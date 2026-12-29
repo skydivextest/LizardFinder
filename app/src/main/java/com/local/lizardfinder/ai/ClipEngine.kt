@@ -146,17 +146,29 @@ class ClipEngine(private val context: Context) {
             }
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
+            // Decode near the target size first to avoid allocating a full-resolution bitmap.
             var sample = 1
-            while (bounds.outWidth / sample > targetSize * 2 && bounds.outHeight / sample > targetSize * 2) {
+            val shortestSide = minOf(bounds.outWidth, bounds.outHeight)
+            while (shortestSide / (sample * 2) >= targetSize * 2) {
                 sample *= 2
             }
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
             val decoded = context.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, opts)
             } ?: return null
-            val scaled = Bitmap.createScaledBitmap(decoded, targetSize, targetSize, true)
-            if (scaled != decoded) decoded.recycle()
-            scaled
+
+            // CLIP expects the shortest edge resized to 224, followed by a centered square crop.
+            val scale = targetSize.toFloat() / minOf(decoded.width, decoded.height).toFloat()
+            val scaledWidth = (decoded.width * scale).toInt().coerceAtLeast(targetSize)
+            val scaledHeight = (decoded.height * scale).toInt().coerceAtLeast(targetSize)
+            val scaled = Bitmap.createScaledBitmap(decoded, scaledWidth, scaledHeight, true)
+            if (scaled !== decoded) decoded.recycle()
+
+            val left = (scaled.width - targetSize) / 2
+            val top = (scaled.height - targetSize) / 2
+            val cropped = Bitmap.createBitmap(scaled, left, top, targetSize, targetSize)
+            if (cropped !== scaled) scaled.recycle()
+            cropped
         } catch (e: Exception) {
             lastError = "Decode hatası: " + (e.message ?: e.javaClass.simpleName)
             null
