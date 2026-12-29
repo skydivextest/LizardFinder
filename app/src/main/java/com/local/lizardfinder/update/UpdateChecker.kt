@@ -6,7 +6,7 @@ import androidx.core.content.FileProvider
 import com.local.lizardfinder.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -18,34 +18,77 @@ data class AppUpdate(
 )
 
 object UpdateChecker {
-    private const val REPO_LATEST_API =
-        "https://api.github.com/repos/skydivextest/LizardFinder/releases/latest"
+    // Do not use /releases/latest here: GitHub sorts it by publication time,
+    // so overlapping builds can make an older version appear to be "latest".
+    private const val REPO_RELEASES_API =
+        "https://api.github.com/repos/skydivextest/LizardFinder/releases?per_page=100"
+
+    private data class ReleaseCandidate(
+        val buildNumber: Int,
+        val tagName: String,
+        val apkUrl: String,
+        val notes: String
+    )
 
     suspend fun checkForUpdate(): AppUpdate? = withContext(Dispatchers.IO) {
         try {
-            val conn = (URL(REPO_LATEST_API).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
+            val conn = (URL(REPO_RELEASES_API).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10000
+                readTimeout = 10000
                 setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "LizardFinder-Android")
             }
-            if (conn.responseCode != 200) return@withContext null
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val json = JSONObject(body)
-            val tag = json.optString("tag_name", "").trim()
-            if (tag.isEmpty()) return@withContext null
-            if (parseBuildNumber(tag) <= BuildConfig.VERSION_CODE) return@withContext null
 
-            val assets = json.optJSONArray("assets") ?: return@withContext null
-            var apkUrl: String? = null
-            for (i in 0 until assets.length()) {
-                val asset = assets.getJSONObject(i)
-                if (asset.optString("name", "").endsWith(".apk")) {
-                    apkUrl = asset.optString("browser_download_url", "")
-                    break
+            try {
+                if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                    return@withContext null
                 }
+
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val releases = JSONArray(body)
+                val candidates = (0 until releases.length()).mapNotNull { index ->
+                    val release = releases.optJSONObject(index) ?: return@mapNotNull null
+                    if (release.optBoolean("draft", true) ||
+                        release.optBoolean("prerelease", true)
+                    ) {
+                        return@mapNotNull null
+                    }
+
+                    val tag = release.optString("tag_name", "").trim()
+                    val buildNumber = parseBuildNumber(tag)
+                    if (buildNumber <= 0) return@mapNotNull null
+
+                    val assets = release.optJSONArray("assets") ?: return@mapNotNull null
+                    var apkUrl: String? = null
+                    for (assetIndex in 0 until assets.length()) {
+                        val asset = assets.optJSONObject(assetIndex) ?: continue
+                        if (asset.optString("name") == "app-debug.apk") {
+                            apkUrl = asset.optString("browser_download_url")
+                            break
+                        }
+                    }
+
+                    if (apkUrl.isNullOrBlank()) return@mapNotNull null
+                    ReleaseCandidate(
+                        buildNumber = buildNumber,
+                        tagName = tag,
+                        apkUrl = apkUrl,
+                        notes = release.optString("body", "")
+                    )
+                }
+
+                // Select the numerically newest release, not the most recently published one.
+                val newest = candidates.maxByOrNull { it.buildNumber }
+                    ?: return@withContext null
+
+                if (newest.buildNumber <= BuildConfig.VERSION_CODE) {
+                    null
+                } else {
+                    AppUpdate(newest.tagName, newest.apkUrl, newest.notes)
+                }
+            } finally {
+                conn.disconnect()
             }
-            if (apkUrl.isNullOrEmpty()) return@withContext null
-            AppUpdate(tag, apkUrl, json.optString("body", ""))
         } catch (_: Exception) {
             null
         }
@@ -103,6 +146,9 @@ object UpdateChecker {
         }
     }
 
-    private fun parseBuildNumber(tag: String): Int =
-        tag.substringAfterLast(".").filter { it.isDigit() }.toIntOrNull() ?: 0
+    private fun parseBuildNumber(tag: String): Int {
+        val normalized = tag.removePrefix("v")
+        if (!normalized.matches(Regex("""\d+(?:\.\d+)*"""))) return 0
+        return normalized.substringAfterLast(".").toIntOrNull() ?: 0
+    }
 }
