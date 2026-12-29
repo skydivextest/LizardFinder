@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 import kotlin.math.sqrt
@@ -25,16 +26,46 @@ class ClipEngine(private val context: Context) {
     suspend fun initialize(): Boolean = withContext(Dispatchers.IO) {
         if (isReady) return@withContext true
         return@withContext try {
-            // v1'de saniyede ~5 fotoğraf hızıyla sorunsuz çalışan birebir aynı kurulum
-            val visionBytes = context.assets.open("vision_encoder.onnx").readBytes()
-            val textBytes = context.assets.open("text_encoder.onnx").readBytes()
+            // vision_encoder.onnx (~335 MB) Android Java heap limitini (256 MB) aştığı için
+            // readBytes() yerine diske akışla kopyalanıp doğrudan dosya yolundan yüklenir.
+            val visionFile = copyAssetToFilesIfNeeded("vision_encoder.onnx")
+            val textFile = copyAssetToFilesIfNeeded("text_encoder.onnx")
+
+            // En kararlı kurulum: varsayılan SessionOptions (NNAPI veya özel optimizasyon yok)
             val opts = OrtSession.SessionOptions()
-            visionSession = env.createSession(visionBytes, opts)
-            textSession = env.createSession(textBytes, opts)
+            visionSession = env.createSession(visionFile.absolutePath, opts)
+            textSession = env.createSession(textFile.absolutePath, opts)
             true
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun copyAssetToFilesIfNeeded(assetName: String): File {
+        val outFile = File(context.filesDir, assetName)
+        val expectedLength = try {
+            context.assets.openFd(assetName).use { it.length }
+        } catch (_: Exception) {
+            -1L
+        }
+
+        val needsCopy = if (expectedLength > 0L) {
+            !outFile.exists() || outFile.length() != expectedLength
+        } else {
+            !outFile.exists() || outFile.length() == 0L
+        }
+
+        if (needsCopy) {
+            val tmpFile = File(context.filesDir, assetName + ".tmp")
+            context.assets.open(assetName).use { input ->
+                tmpFile.outputStream().use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                }
+            }
+            if (outFile.exists()) outFile.delete()
+            tmpFile.renameTo(outFile)
+        }
+        return outFile
     }
 
     suspend fun prepareImageBuffer(uri: Uri): FloatBuffer? = withContext(Dispatchers.IO) {
