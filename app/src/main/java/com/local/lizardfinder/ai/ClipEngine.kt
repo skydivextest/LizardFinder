@@ -1,3 +1,4 @@
+```kotlin
 package com.local.lizardfinder.ai
 
 import ai.onnxruntime.OnnxTensor
@@ -7,6 +8,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.util.Size
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -28,12 +31,50 @@ class ClipEngine(private val context: Context) {
         return@withContext try {
             val visionFile = copyAssetToCacheIfNeeded("vision_encoder.onnx")
             val textFile = copyAssetToCacheIfNeeded("text_encoder.onnx")
-            val opts = OrtSession.SessionOptions()
-            visionSession = env.createSession(visionFile.absolutePath, opts)
-            textSession = env.createSession(textFile.absolutePath, opts)
-            true
+
+            val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+
+            // Vision modeli: önce NNAPI + çok çekirdekli optimizasyon dene, olmazsa CPU'ya düş
+            visionSession = createOptimizedSession(
+                modelPath = visionFile.absolutePath,
+                threads = cpuThreads,
+                useNnapi = true
+            ) ?: createOptimizedSession(
+                modelPath = visionFile.absolutePath,
+                threads = cpuThreads,
+                useNnapi = false
+            )
+
+            // Text modeli çok küçük olduğu için optimize CPU oturumu hızlı ve kararlıdır
+            textSession = createOptimizedSession(
+                modelPath = textFile.absolutePath,
+                threads = cpuThreads,
+                useNnapi = false
+            )
+
+            isReady
         } catch (_: Exception) {
             false
+        }
+    }
+
+    private fun createOptimizedSession(
+        modelPath: String,
+        threads: Int,
+        useNnapi: Boolean
+    ): OrtSession? {
+        return try {
+            val opts = OrtSession.SessionOptions().apply {
+                setIntraOpNumThreads(threads)
+                setInterOpNumThreads(1)
+                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                if (useNnapi) {
+                    addNnapi()
+                }
+            }
+            env.createSession(modelPath, opts)
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -51,7 +92,7 @@ class ClipEngine(private val context: Context) {
 
     suspend fun encodeImage(uri: Uri): FloatArray? = withContext(Dispatchers.IO) {
         val session = visionSession ?: return@withContext null
-        val bitmap = decodeScaledBitmap(uri, 224) ?: return@withContext null
+        val bitmap = loadFastThumbnailOrDecode(uri, 224) ?: return@withContext null
         val inputBuffer = bitmapToNormalizedCHW(bitmap)
         bitmap.recycle()
 
@@ -81,6 +122,36 @@ class ClipEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Android 10+ (API 29+) cihazlarda sistemin hazır önizlemesini (loadThumbnail) kullanır;
+     * bu sayede yüksek çözünürlüklü JPEG çözme maliyeti ortadan kalkar.
+     * Hata olursa veya eski sürümde standart BitmapFactory yöntemine düşer.
+     */
+    private fun loadFastThumbnailOrDecode(uri: Uri, targetSize: Int): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val thumb = context.contentResolver.loadThumbnail(
+                    uri,
+                    Size(targetSize, targetSize),
+                    null
+                )
+                return ensureExactSize(thumb, targetSize)
+            } catch (_: Exception) {
+                // Fallback'e geç
+            }
+        }
+        return decodeScaledBitmap(uri, targetSize)
+    }
+
+    private fun ensureExactSize(bitmap: Bitmap, targetSize: Int): Bitmap {
+        if (bitmap.width == targetSize && bitmap.height == targetSize) {
+            return bitmap
+        }
+        val scaled = Bitmap.createScaledBitmap(bitmap, targetSize, targetSize, true)
+        if (scaled != bitmap) bitmap.recycle()
+        return scaled
+    }
+
     private fun decodeScaledBitmap(uri: Uri, targetSize: Int): Bitmap? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -95,9 +166,7 @@ class ClipEngine(private val context: Context) {
             val decoded = context.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, opts)
             } ?: return null
-            val scaled = Bitmap.createScaledBitmap(decoded, targetSize, targetSize, true)
-            if (scaled != decoded) decoded.recycle()
-            scaled
+            ensureExactSize(decoded, targetSize)
         } catch (_: Exception) {
             null
         }
@@ -148,3 +217,4 @@ class ClipEngine(private val context: Context) {
         }
     }
 }
+```
