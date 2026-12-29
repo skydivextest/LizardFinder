@@ -1,10 +1,12 @@
 import os
 import shutil
+import urllib.request
 import torch
 from transformers import CLIPModel, CLIPTokenizer
 
 MODEL_ID = "openai/clip-vit-base-patch32"
 OUT_DIR = "app/src/main/assets"
+HF_BASE = "https://huggingface.co/openai/clip-vit-base-patch32/resolve/main"
 
 
 class VisionWrapper(torch.nn.Module):
@@ -34,9 +36,19 @@ def main():
     tokenizer = CLIPTokenizer.from_pretrained(MODEL_ID)
     saved_tok_dir = "_tmp_tok"
     tokenizer.save_pretrained(saved_tok_dir)
-    shutil.copy(os.path.join(saved_tok_dir, "vocab.json"), os.path.join(OUT_DIR, "vocab.json"))
-    shutil.copy(os.path.join(saved_tok_dir, "merges.txt"), os.path.join(OUT_DIR, "merges.txt"))
-    shutil.rmtree(saved_tok_dir)
+    try:
+        for filename in ("vocab.json", "merges.txt"):
+            source = os.path.join(saved_tok_dir, filename)
+            if os.path.isfile(source):
+                shutil.copy2(source, os.path.join(OUT_DIR, filename))
+            else:
+                raise FileNotFoundError(source)
+    except FileNotFoundError:
+        for filename in ("vocab.json", "merges.txt"):
+            url = f"{HF_BASE}/{filename}"
+            urllib.request.urlretrieve(url, os.path.join(OUT_DIR, filename))
+    finally:
+        shutil.rmtree(saved_tok_dir, ignore_errors=True)
 
     print("Exporting vision_encoder.onnx...")
     dummy_img = torch.randn(1, 3, 224, 224, dtype=torch.float32)
