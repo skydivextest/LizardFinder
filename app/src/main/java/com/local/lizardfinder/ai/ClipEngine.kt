@@ -1,4 +1,3 @@
-```kotlin
 package com.local.lizardfinder.ai
 
 import ai.onnxruntime.OnnxTensor
@@ -217,4 +216,3 @@ class ClipEngine(private val context: Context) {
         }
     }
 }
-```
