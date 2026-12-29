@@ -33,8 +33,6 @@ class ClipEngine(private val context: Context) {
 
             val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
 
-            // NNAPI bazı cihazlarda ilk session.run() çağrısında takıldığı için
-            // kararlı ve hızlı çok çekirdekli CPU oturumu kullanılır.
             visionSession = createCpuSession(visionFile.absolutePath, cpuThreads)
             textSession = createCpuSession(textFile.absolutePath, cpuThreads)
 
@@ -69,12 +67,22 @@ class ClipEngine(private val context: Context) {
         return outFile
     }
 
-    suspend fun encodeImage(uri: Uri): FloatArray? = withContext(Dispatchers.IO) {
-        val session = visionSession ?: return@withContext null
+    /**
+     * Paralel ön yükleme (Producer) için görseli okuyup 224x224 CHW FloatBuffer'a çevirir.
+     */
+    suspend fun prepareImageBuffer(uri: Uri): FloatBuffer? = withContext(Dispatchers.IO) {
         val bitmap = loadFastThumbnailOrDecode(uri, 224) ?: return@withContext null
-        val inputBuffer = bitmapToNormalizedCHW(bitmap)
+        val buffer = bitmapToNormalizedCHW(bitmap)
         bitmap.recycle()
+        buffer
+    }
 
+    /**
+     * Hazır FloatBuffer'ı ONNX vision modelinden geçirip normalize edilmiş vektör döndürür.
+     */
+    suspend fun encodePreparedBuffer(inputBuffer: FloatBuffer): FloatArray? = withContext(Dispatchers.Default) {
+        val session = visionSession ?: return@withContext null
+        inputBuffer.rewind()
         val shape = longArrayOf(1, 3, 224, 224)
         val inputName = session.inputNames.first()
         OnnxTensor.createTensor(env, inputBuffer, shape).use { tensor ->
