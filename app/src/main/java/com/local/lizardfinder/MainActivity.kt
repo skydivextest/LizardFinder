@@ -293,6 +293,7 @@ fun LizardFinderScreen() {
                                         val vec = clipEngine.encodePreparedBuffer(buf)
                                         if (vec == null) {
                                             skipped += 1
+                                            statusText = "Atlandı (" + skipped + "): " + (clipEngine.lastError ?: "bilinmeyen")
                                             continue
                                         }
                                         batch.add(
@@ -330,10 +331,11 @@ fun LizardFinderScreen() {
                                     }
                                     val saved = db.photoEmbeddingDao().count()
                                     indexedCount = saved
+                                    val errHint = if (skipped > 0 && clipEngine.lastError != null) " | " + clipEngine.lastError else ""
                                     statusText = if (wasCancelled) {
-                                        "Durduruldu. Kayıtlı: " + saved + " (atlanan: " + skipped + ")"
+                                        "Durduruldu. Kayıtlı: " + saved + " (atlanan: " + skipped + ")" + errHint
                                     } else {
-                                        "Tamamlandı. Kayıtlı: " + saved + " (atlanan: " + skipped + ")"
+                                        "Tamamlandı. Kayıtlı: " + saved + " (atlanan: " + skipped + ")" + errHint
                                     }
                                     isIndexing = false
                                 }
