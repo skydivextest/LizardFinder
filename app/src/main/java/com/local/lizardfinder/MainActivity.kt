@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -35,6 +36,7 @@ import com.local.lizardfinder.ai.HighRecallMatcher
 import com.local.lizardfinder.ai.SearchMatch
 import com.local.lizardfinder.data.AppDatabase
 import com.local.lizardfinder.data.PhotoEmbeddingEntity
+import com.local.lizardfinder.media.GalleryCategory
 import com.local.lizardfinder.media.GalleryRepository
 import com.local.lizardfinder.update.AppUpdate
 import com.local.lizardfinder.update.UpdateChecker
@@ -87,7 +89,7 @@ fun LizardFinderScreen() {
     var query by remember { mutableStateOf("lizard") }
     var albumName by remember { mutableStateOf("Lizards") }
     var threshold by remember { mutableFloatStateOf(0.50f) }
-    var onlyCamera by remember { mutableStateOf(false) }
+    var selectedCategory by remember { mutableStateOf(GalleryCategory.ALL) }
     var statusText by remember { mutableStateOf("Sürüm: v" + BuildConfig.VERSION_NAME + " — Hazır") }
     var isIndexing by remember { mutableStateOf(false) }
     var isSearching by remember { mutableStateOf(false) }
@@ -105,12 +107,12 @@ fun LizardFinderScreen() {
         availableUpdate = UpdateChecker.checkForUpdate()
     }
 
-    LaunchedEffect(hasPermission, onlyCamera) {
+    LaunchedEffect(hasPermission, selectedCategory) {
         if (hasPermission && !isIndexing) {
-            val existing = db.photoEmbeddingDao().count()
-            val total = galleryRepo.loadAllPhotos(onlyCamera = onlyCamera).size
-            indexedCount = existing
-            totalGalleryCount = total
+            val photos = galleryRepo.loadAllPhotos(category = selectedCategory)
+            val indexedIds = db.photoEmbeddingDao().getAllIds().toSet()
+            indexedCount = photos.count { it.mediaId in indexedIds }
+            totalGalleryCount = photos.size
         }
     }
 
@@ -148,25 +150,19 @@ fun LizardFinderScreen() {
                             }
                         }
                     }
-                ) {
-                    Text("İndir ve Güncelle")
-                }
+                ) { Text("İndir ve Güncelle") }
             },
             dismissButton = {
                 TextButton(
                     enabled = !isUpdating,
                     onClick = { availableUpdate = null }
-                ) {
-                    Text("Daha Sonra")
-                }
+                ) { Text("Daha Sonra") }
             }
         )
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
@@ -181,28 +177,20 @@ fun LizardFinderScreen() {
                     scope.launch {
                         statusText = "Güncelleme kontrol ediliyor..."
                         val found = UpdateChecker.checkForUpdate()
-                        if (found != null) {
-                            availableUpdate = found
-                        } else {
-                            statusText = "En güncel sürümü kullanıyorsunuz (v" + BuildConfig.VERSION_NAME + ")"
-                        }
+                        if (found != null) availableUpdate = found
+                        else statusText = "En güncel sürümü kullanıyorsunuz (v" + BuildConfig.VERSION_NAME + ")"
                     }
                 }
-            ) {
-                Text("Güncelle")
-            }
+            ) { Text("Güncelle") }
         }
 
         if (!hasPermission) {
             Button(onClick = {
                 val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
                     Manifest.permission.READ_MEDIA_IMAGES
-                else
-                    Manifest.permission.READ_EXTERNAL_STORAGE
+                else Manifest.permission.READ_EXTERNAL_STORAGE
                 permLauncher.launch(perm)
-            }) {
-                Text("Galeri İznini Ver")
-            }
+            }) { Text("Galeri İznini Ver") }
             return@Column
         }
 
@@ -217,27 +205,26 @@ fun LizardFinderScreen() {
         Column {
             val pct = (threshold * 100).toInt()
             Text("Yakalama hassasiyeti (Eşik: %" + pct + ")")
-            Slider(
-                value = threshold,
-                onValueChange = { threshold = it },
-                valueRange = 0.05f..0.95f
-            )
+            Slider(value = threshold, onValueChange = { threshold = it }, valueRange = 0.05f..0.95f)
         }
 
-        Row(
+        Text("Galeri kategorisi", style = MaterialTheme.typography.labelLarge)
+        LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.fillMaxWidth()
         ) {
-            FilterChip(
-                selected = !onlyCamera,
-                onClick = { if (!isIndexing) onlyCamera = false },
-                label = { Text("Tüm Galeri") }
-            )
-            FilterChip(
-                selected = onlyCamera,
-                onClick = { if (!isIndexing) onlyCamera = true },
-                label = { Text("Sadece Kamera") }
-            )
+            items(GalleryCategory.values().toList()) { category ->
+                FilterChip(
+                    selected = selectedCategory == category,
+                    enabled = !isIndexing && !isSearching,
+                    onClick = {
+                        selectedCategory = category
+                        matches = emptyList()
+                        selectedIds = emptySet()
+                    },
+                    label = { Text(category.title) }
+                )
+            }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -252,21 +239,20 @@ fun LizardFinderScreen() {
                             var skipped = 0
                             try {
                                 statusText = "Aşama 1: Model yükleniyor..."
-                                val ready = clipEngine.initialize()
-                                if (!ready) {
+                                if (!clipEngine.initialize()) {
                                     statusText = "Model yüklenemedi (dosyaları kontrol edin)."
                                     return@launch
                                 }
 
                                 statusText = "Aşama 2: Galeri listesi okunuyor..."
-                                val allPhotos = galleryRepo.loadAllPhotos(onlyCamera = onlyCamera)
+                                val allPhotos = galleryRepo.loadAllPhotos(category = selectedCategory)
                                 totalGalleryCount = allPhotos.size
                                 val existingIds = db.photoEmbeddingDao().getAllIds().toSet()
-                                indexedCount = existingIds.size
+                                indexedCount = allPhotos.count { it.mediaId in existingIds }
 
                                 val toIndex = allPhotos.filter { it.mediaId !in existingIds }
                                 if (toIndex.isEmpty()) {
-                                    statusText = "Seçili klasördeki tüm fotoğraflar zaten indekslenmiş."
+                                    statusText = "Seçili kategorideki tüm fotoğraflar zaten indekslenmiş."
                                     return@launch
                                 }
 
@@ -276,36 +262,27 @@ fun LizardFinderScreen() {
                                         break
                                     }
                                     try {
-                                        if (idx == 0) {
-                                            statusText = "Aşama 3: Görsel okunuyor (" + photo.displayName + ")..."
-                                        }
+                                        if (idx == 0) statusText = "Aşama 3: Görsel okunuyor (" + photo.displayName + ")..."
                                         val buf = clipEngine.prepareImageBuffer(photo.contentUri)
                                         if (buf == null) {
-                                            skipped += 1
-                                            if (idx == 0) {
-                                                statusText = "İlk görsel okunamadı, atlandı (" + photo.displayName + ")"
-                                            }
+                                            skipped++
+                                            if (idx == 0) statusText = "İlk görsel okunamadı, atlandı (" + photo.displayName + ")"
                                             continue
                                         }
-                                        if (idx == 0) {
-                                            statusText = "Aşama 4: AI çalışıyor (" + photo.displayName + ")..."
-                                        }
+                                        if (idx == 0) statusText = "Aşama 4: AI çalışıyor (" + photo.displayName + ")..."
                                         val vec = clipEngine.encodePreparedBuffer(buf)
                                         if (vec == null) {
-                                            skipped += 1
+                                            skipped++
                                             statusText = "Atlandı (" + skipped + "): " + (clipEngine.lastError ?: "bilinmeyen")
                                             continue
                                         }
                                         batch.add(
                                             PhotoEmbeddingEntity.fromFloatArray(
-                                                photo.mediaId,
-                                                photo.contentUri.toString(),
-                                                photo.displayName,
-                                                photo.dateModified,
-                                                vec
+                                                photo.mediaId, photo.contentUri.toString(),
+                                                photo.displayName, photo.dateModified, vec
                                             )
                                         )
-                                        indexedCount += 1
+                                        indexedCount++
                                         statusText = "Taranıyor: " + indexedCount + " / " + totalGalleryCount +
                                             (if (skipped > 0) " (atlanan: " + skipped + ")" else "")
                                         if (batch.size >= 15) {
@@ -315,7 +292,7 @@ fun LizardFinderScreen() {
                                     } catch (ce: CancellationException) {
                                         throw ce
                                     } catch (e: Exception) {
-                                        skipped += 1
+                                        skipped++
                                         statusText = "Bir görsel atlandı: " + (e.message ?: "hata")
                                     }
                                 }
@@ -330,13 +307,15 @@ fun LizardFinderScreen() {
                                             db.photoEmbeddingDao().upsertAll(batch.toList())
                                             batch.clear()
                                         }
-                                        val saved = db.photoEmbeddingDao().count()
-                                        indexedCount = saved
-                                        val errHint = if (skipped > 0 && clipEngine.lastError != null) " | " + clipEngine.lastError else ""
+                                        val currentPhotos = galleryRepo.loadAllPhotos(category = selectedCategory)
+                                        val savedIds = db.photoEmbeddingDao().getAllIds().toSet()
+                                        indexedCount = currentPhotos.count { it.mediaId in savedIds }
                                         statusText = if (wasCancelled) {
-                                            "Durduruldu. Kayıtlı: " + saved + " (atlanan: " + skipped + ")" + errHint
+                                            "Durduruldu. İndekslenen: " + indexedCount + " / " + totalGalleryCount +
+                                                " (atlanan: " + skipped + ")"
                                         } else {
-                                            "Tamamlandı. Kayıtlı: " + saved + " (atlanan: " + skipped + ")" + errHint
+                                            "Tamamlandı. İndekslenen: " + indexedCount + " / " + totalGalleryCount +
+                                                " (atlanan: " + skipped + ")"
                                         }
                                     } catch (e: Exception) {
                                         statusText = "İndeks kaydedilemedi: " + (e.message ?: e.javaClass.simpleName)
@@ -347,17 +326,9 @@ fun LizardFinderScreen() {
                             }
                         }
                     }
-                ) {
-                    Text("Galeriyi İndeksle")
-                }
+                ) { Text("Galeriyi İndeksle") }
             } else {
-                OutlinedButton(
-                    onClick = {
-                        indexingJob?.cancel()
-                    }
-                ) {
-                    Text("Durdur")
-                }
+                OutlinedButton(onClick = { indexingJob?.cancel() }) { Text("Durdur") }
             }
 
             Button(
@@ -389,18 +360,24 @@ fun LizardFinderScreen() {
                                 return@launch
                             }
 
+                            val categoryIds = galleryRepo.loadAllPhotos(category = selectedCategory)
+                                .map { it.mediaId }.toSet()
                             val allIndexed = db.photoEmbeddingDao().getAll()
-                            indexedCount = allIndexed.size
-                            if (allIndexed.isEmpty()) {
-                                statusText = "Henüz indekslenmiş fotoğraf yok."
+                            val filteredIndexed = allIndexed.filter { it.mediaId in categoryIds }
+                            indexedCount = filteredIndexed.size
+                            if (filteredIndexed.isEmpty()) {
+                                statusText = "Bu kategoride indekslenmiş fotoğraf yok. Önce kategoriyi indeksleyin."
                                 matches = emptyList()
                                 selectedIds = emptySet()
                                 return@launch
                             }
-                            val found = HighRecallMatcher.findAllMatches(allIndexed, posVecs, negVecs, threshold)
+                            val found = HighRecallMatcher.findAllMatches(
+                                filteredIndexed, posVecs, negVecs, threshold
+                            )
                             matches = found
                             selectedIds = found.map { it.photo.mediaId }.toSet()
-                            statusText = found.size.toString() + " eşleşme bulundu (" + allIndexed.size + " fotoğraf içinde)."
+                            statusText = found.size.toString() + " eşleşme bulundu (" +
+                                filteredIndexed.size + " fotoğraf içinde: " + selectedCategory.title + ")."
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (e: Exception) {
@@ -410,20 +387,14 @@ fun LizardFinderScreen() {
                         }
                     }
                 }
-            ) {
-                Text("Hepsini Bul")
-            }
+            ) { Text("Hepsini Bul") }
         }
 
         if (totalGalleryCount > 0) {
-            val denom = totalGalleryCount.coerceAtLeast(1)
-            val overallProgress = (indexedCount.toFloat() / denom.toFloat()).coerceIn(0f, 1f)
+            val overallProgress = (indexedCount.toFloat() / totalGalleryCount.coerceAtLeast(1)).coerceIn(0f, 1f)
             val progressPct = (overallProgress * 100).toInt()
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                LinearProgressIndicator(
-                    progress = { overallProgress },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                LinearProgressIndicator(progress = { overallProgress }, modifier = Modifier.fillMaxWidth())
                 Text(
                     "İndeks: " + indexedCount + " / " + totalGalleryCount + " (%" + progressPct + ")",
                     style = MaterialTheme.typography.bodySmall,
@@ -452,27 +423,24 @@ fun LizardFinderScreen() {
                     onClick = {
                         scope.launch {
                             isSearching = true
-                        try {
-                            val uris = matches
-                                .filter { it.photo.mediaId in selectedIds }
-                                .map { Uri.parse(it.photo.contentUri) }
-                            val count = galleryRepo.copyToAlbum(uris, albumName)
-                            Toast.makeText(
-                                context,
-                                count.toString() + " fotoğraf Pictures/" + albumName + " albümüne eklendi",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            statusText = count.toString() + " fotoğraf albüme kopyalandı."
-                        } catch (e: Exception) {
-                            statusText = "Albüme kopyalama hatası: " + (e.message ?: e.javaClass.simpleName)
-                        } finally {
-                            isSearching = false
-                        }
+                            try {
+                                val uris = matches.filter { it.photo.mediaId in selectedIds }
+                                    .map { Uri.parse(it.photo.contentUri) }
+                                val count = galleryRepo.copyToAlbum(uris, albumName)
+                                Toast.makeText(
+                                    context,
+                                    count.toString() + " fotoğraf Pictures/" + albumName + " albümüne eklendi",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                statusText = count.toString() + " fotoğraf albüme kopyalandı."
+                            } catch (e: Exception) {
+                                statusText = "Albüme kopyalama hatası: " + (e.message ?: e.javaClass.simpleName)
+                            } finally {
+                                isSearching = false
+                            }
                         }
                     }
-                ) {
-                    Text("Albüme Ekle (" + selectedIds.size + ")")
-                }
+                ) { Text("Albüme Ekle (" + selectedIds.size + ")") }
             }
         }
 
@@ -486,20 +454,15 @@ fun LizardFinderScreen() {
                 val isSelected = match.photo.mediaId in selectedIds
                 val matchPct = (match.probability * 100).toInt()
                 Box(
-                    modifier = Modifier
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(8.dp))
+                    modifier = Modifier.aspectRatio(1f).clip(RoundedCornerShape(8.dp))
                         .border(
                             width = if (isSelected) 3.dp else 1.dp,
                             color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Gray,
                             shape = RoundedCornerShape(8.dp)
                         )
                         .clickable {
-                            selectedIds = if (isSelected) {
-                                selectedIds - match.photo.mediaId
-                            } else {
-                                selectedIds + match.photo.mediaId
-                            }
+                            selectedIds = if (isSelected) selectedIds - match.photo.mediaId
+                            else selectedIds + match.photo.mediaId
                         }
                 ) {
                     AsyncImage(
@@ -512,8 +475,7 @@ fun LizardFinderScreen() {
                         text = "%" + matchPct,
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
+                        modifier = Modifier.align(Alignment.BottomEnd)
                             .background(Color.Black.copy(alpha = 0.6f))
                             .padding(horizontal = 4.dp, vertical = 2.dp)
                     )
