@@ -12,19 +12,23 @@ HF_BASE = "https://huggingface.co/openai/clip-vit-base-patch32/resolve/main"
 class VisionWrapper(torch.nn.Module):
     def __init__(self, model: CLIPModel):
         super().__init__()
-        self.model = model
+        self.vision_model = model.vision_model
+        self.visual_projection = model.visual_projection
 
     def forward(self, pixel_values):
-        return self.model.get_image_features(pixel_values=pixel_values)
+        out = self.vision_model(pixel_values=pixel_values)
+        return self.visual_projection(out.pooler_output)
 
 
 class TextWrapper(torch.nn.Module):
     def __init__(self, model: CLIPModel):
         super().__init__()
-        self.model = model
+        self.text_model = model.text_model
+        self.text_projection = model.text_projection
 
     def forward(self, input_ids):
-        return self.model.get_text_features(input_ids=input_ids)
+        out = self.text_model(input_ids=input_ids)
+        return self.text_projection(out.pooler_output)
 
 
 def main():
@@ -50,10 +54,23 @@ def main():
     finally:
         shutil.rmtree(saved_tok_dir, ignore_errors=True)
 
-    print("Exporting vision_encoder.onnx...")
+    vision_wrapper = VisionWrapper(model)
+    text_wrapper = TextWrapper(model)
+
     dummy_img = torch.randn(1, 3, 224, 224, dtype=torch.float32)
+    dummy_ids = torch.zeros((1, 77), dtype=torch.long)
+
+    with torch.no_grad():
+        v_out = vision_wrapper(dummy_img)
+        t_out = text_wrapper(dummy_ids)
+    print(f"Verified vision output shape: {tuple(v_out.shape)}")
+    print(f"Verified text output shape:   {tuple(t_out.shape)}")
+    assert v_out.shape == (1, 512), f"Expected vision (1, 512), got {tuple(v_out.shape)}"
+    assert t_out.shape == (1, 512), f"Expected text (1, 512), got {tuple(t_out.shape)}"
+
+    print("Exporting vision_encoder.onnx...")
     torch.onnx.export(
-        VisionWrapper(model),
+        vision_wrapper,
         dummy_img,
         os.path.join(OUT_DIR, "vision_encoder.onnx"),
         input_names=["pixel_values"],
@@ -63,9 +80,8 @@ def main():
     )
 
     print("Exporting text_encoder.onnx...")
-    dummy_ids = torch.zeros((1, 77), dtype=torch.long)
     torch.onnx.export(
-        TextWrapper(model),
+        text_wrapper,
         dummy_ids,
         os.path.join(OUT_DIR, "text_encoder.onnx"),
         input_names=["input_ids"],
