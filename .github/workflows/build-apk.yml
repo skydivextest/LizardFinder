@@ -81,3 +81,5 @@ jobs:
           name: Yerel Galeri AI v1.0.${{ github.run_number }}
           body: Otomatik derleme #${{ github.run_number }} (Sabit imzalı güncelleme)
           files: app/build/outputs/apk/debug/app-debug.apk
+
+# Pull request builds validate compilation; releases are published only from branch pushes.

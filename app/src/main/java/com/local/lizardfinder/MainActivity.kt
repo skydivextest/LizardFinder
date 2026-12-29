@@ -39,9 +39,13 @@ import com.local.lizardfinder.data.AppDatabase
 import com.local.lizardfinder.data.PhotoEmbeddingEntity
 import com.local.lizardfinder.media.GalleryCategory
 import com.local.lizardfinder.media.GalleryRepository
+import com.local.lizardfinder.media.GalleryPhoto
 import com.local.lizardfinder.update.AppUpdate
 import com.local.lizardfinder.update.UpdateChecker
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -91,6 +95,10 @@ fun LizardFinderScreen() {
     var albumName by remember { mutableStateOf("Lizards") }
     var threshold by remember { mutableFloatStateOf(0.50f) }
     var selectedCategory by remember { mutableStateOf(GalleryCategory.ALL) }
+    var manualFolderUri by remember { mutableStateOf<Uri?>(null) }
+    var manualFolderPhotos by remember { mutableStateOf<List<GalleryPhoto>?>(null) }
+    var manualFolderName by remember { mutableStateOf<String?>(null) }
+    var isLoadingFolder by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Sürüm: v" + BuildConfig.VERSION_NAME + " — Hazır") }
     var isIndexing by remember { mutableStateOf(false) }
     var isSearching by remember { mutableStateOf(false) }
@@ -104,13 +112,46 @@ fun LizardFinderScreen() {
     var isUpdating by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableFloatStateOf(0f) }
 
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) { }
+            isLoadingFolder = true
+            manualFolderPhotos = null
+            manualFolderUri = uri
+            manualFolderName = uri.lastPathSegment?.substringAfterLast(':') ?: "Seçilen klasör"
+            matches = emptyList()
+            selectedIds = emptySet()
+        }
+    }
+
+
     LaunchedEffect(Unit) {
         availableUpdate = UpdateChecker.checkForUpdate()
     }
 
-    LaunchedEffect(hasPermission, selectedCategory) {
+    LaunchedEffect(hasPermission, selectedCategory, manualFolderUri) {
         if (hasPermission && !isIndexing) {
-            val photos = galleryRepo.loadAllPhotos(category = selectedCategory)
+            val photos = if (manualFolderUri != null) {
+                try {
+                    galleryRepo.loadTreePhotos(manualFolderUri!!).also { manualFolderPhotos = it }
+                } catch (e: Exception) {
+                    statusText = "Klasör okunamadı: " + (e.message ?: e.javaClass.simpleName)
+                    emptyList()
+                } finally {
+                    isLoadingFolder = false
+                }
+            } else {
+                isLoadingFolder = false
+                manualFolderPhotos = null
+                galleryRepo.loadAllPhotos(category = selectedCategory)
+            }
             val indexedIds = db.photoEmbeddingDao().getAllIds().toSet()
             indexedCount = photos.count { it.mediaId in indexedIds }
             totalGalleryCount = photos.size
@@ -209,6 +250,34 @@ fun LizardFinderScreen() {
             Slider(value = threshold, onValueChange = { threshold = it }, valueRange = 0.05f..0.95f)
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                enabled = !isIndexing && !isSearching && !isLoadingFolder,
+                onClick = { folderPicker.launch(null) }
+            ) { Text("Klasör Seç") }
+            if (manualFolderUri != null) {
+                TextButton(
+                    enabled = !isIndexing && !isSearching,
+                    onClick = {
+                        manualFolderUri = null
+                        manualFolderPhotos = null
+                        manualFolderName = null
+                    }
+                ) { Text("Galeriye Dön") }
+            }
+        }
+        if (manualFolderUri != null) {
+            Text(
+                if (isLoadingFolder) "Klasör taranıyor..." else "Manuel klasör: " + (manualFolderName ?: "Seçilen klasör"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
         Text("Galeri kategorisi", style = MaterialTheme.typography.labelLarge)
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -220,6 +289,9 @@ fun LizardFinderScreen() {
                     enabled = !isIndexing && !isSearching,
                     onClick = {
                         selectedCategory = category
+                        manualFolderUri = null
+                        manualFolderPhotos = null
+                        manualFolderName = null
                         matches = emptyList()
                         selectedIds = emptySet()
                     },
@@ -231,7 +303,7 @@ fun LizardFinderScreen() {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!isIndexing) {
                 Button(
-                    enabled = !isSearching,
+                    enabled = !isSearching && !isLoadingFolder,
                     onClick = {
                         indexingJob = scope.launch {
                             isIndexing = true
@@ -246,7 +318,7 @@ fun LizardFinderScreen() {
                                 }
 
                                 statusText = "Aşama 2: Galeri listesi okunuyor..."
-                                val allPhotos = galleryRepo.loadAllPhotos(category = selectedCategory)
+                                val allPhotos = manualFolderPhotos ?: galleryRepo.loadAllPhotos(category = selectedCategory)
                                 totalGalleryCount = allPhotos.size
                                 val existingIds = db.photoEmbeddingDao().getAllIds().toSet()
                                 indexedCount = allPhotos.count { it.mediaId in existingIds }
@@ -257,44 +329,43 @@ fun LizardFinderScreen() {
                                     return@launch
                                 }
 
-                                for ((idx, photo) in toIndex.withIndex()) {
+                                // Decode + ONNX inference run in bounded pairs to overlap I/O and model work.
+                                for (chunk in toIndex.chunked(2)) {
                                     if (!isActive) {
                                         wasCancelled = true
                                         break
                                     }
-                                    try {
-                                        if (idx == 0) statusText = "Aşama 3: Görsel okunuyor (" + photo.displayName + ")..."
-                                        val buf = clipEngine.prepareImageBuffer(photo.contentUri)
-                                        if (buf == null) {
-                                            skipped++
-                                            if (idx == 0) statusText = "İlk görsel okunamadı, atlandı (" + photo.displayName + ")"
-                                            continue
-                                        }
-                                        if (idx == 0) statusText = "Aşama 4: AI çalışıyor (" + photo.displayName + ")..."
-                                        val vec = clipEngine.encodePreparedBuffer(buf)
-                                        if (vec == null) {
-                                            skipped++
-                                            statusText = "Atlandı (" + skipped + "): " + (clipEngine.lastError ?: "bilinmeyen")
-                                            continue
-                                        }
-                                        batch.add(
-                                            PhotoEmbeddingEntity.fromFloatArray(
-                                                photo.mediaId, photo.contentUri.toString(),
-                                                photo.displayName, photo.dateModified, vec
-                                            )
-                                        )
-                                        indexedCount++
-                                        statusText = "Taranıyor: " + indexedCount + " / " + totalGalleryCount +
-                                            (if (skipped > 0) " (atlanan: " + skipped + ")" else "")
-                                        if (batch.size >= 15) {
-                                            db.photoEmbeddingDao().upsertAll(batch.toList())
-                                            batch.clear()
-                                        }
-                                    } catch (ce: CancellationException) {
-                                        throw ce
-                                    } catch (e: Exception) {
-                                        skipped++
-                                        statusText = "Bir görsel atlandı: " + (e.message ?: "hata")
+                                    statusText = "Paralel taranıyor: " + (indexedCount + 1) + "–" +
+                                        (indexedCount + chunk.size) + " / " + totalGalleryCount
+                                    val results = coroutineScope {
+                                        chunk.map { photo ->
+                                            async(Dispatchers.IO) {
+                                                try {
+                                                    val buffer = clipEngine.prepareImageBuffer(photo.contentUri)
+                                                        ?: return@async null
+                                                    val vector = clipEngine.encodePreparedBuffer(buffer)
+                                                        ?: return@async null
+                                                    PhotoEmbeddingEntity.fromFloatArray(
+                                                        photo.mediaId, photo.contentUri.toString(),
+                                                        photo.displayName, photo.dateModified, vector
+                                                    )
+                                                } catch (ce: CancellationException) {
+                                                    throw ce
+                                                } catch (_: Exception) {
+                                                    null
+                                                }
+                                            }
+                                        }.awaitAll()
+                                    }
+                                    val successful = results.filterNotNull()
+                                    skipped += chunk.size - successful.size
+                                    batch.addAll(successful)
+                                    indexedCount += successful.size
+                                    statusText = "Taranıyor: " + indexedCount + " / " + totalGalleryCount +
+                                        (if (skipped > 0) " (atlanan: " + skipped + ")" else "")
+                                    if (batch.size >= 30) {
+                                        db.photoEmbeddingDao().upsertAll(batch.toList())
+                                        batch.clear()
                                     }
                                 }
                             } catch (_: CancellationException) {
@@ -308,7 +379,7 @@ fun LizardFinderScreen() {
                                             db.photoEmbeddingDao().upsertAll(batch.toList())
                                             batch.clear()
                                         }
-                                        val currentPhotos = galleryRepo.loadAllPhotos(category = selectedCategory)
+                                        val currentPhotos = manualFolderPhotos ?: galleryRepo.loadAllPhotos(category = selectedCategory)
                                         val savedIds = db.photoEmbeddingDao().getAllIds().toSet()
                                         indexedCount = currentPhotos.count { it.mediaId in savedIds }
                                         statusText = if (wasCancelled) {
@@ -333,7 +404,7 @@ fun LizardFinderScreen() {
             }
 
             Button(
-                enabled = !isSearching && !isIndexing,
+                enabled = !isSearching && !isIndexing && !isLoadingFolder,
                 onClick = {
                     scope.launch {
                         isSearching = true
@@ -361,8 +432,8 @@ fun LizardFinderScreen() {
                                 return@launch
                             }
 
-                            val categoryIds = galleryRepo.loadAllPhotos(category = selectedCategory)
-                                .map { it.mediaId }.toSet()
+                            val categoryPhotos = manualFolderPhotos ?: galleryRepo.loadAllPhotos(category = selectedCategory)
+                            val categoryIds = categoryPhotos.map { it.mediaId }.toSet()
                             val allIndexed = db.photoEmbeddingDao().getAll()
                             val filteredIndexed = allIndexed.filter { it.mediaId in categoryIds }
                             indexedCount = filteredIndexed.size
