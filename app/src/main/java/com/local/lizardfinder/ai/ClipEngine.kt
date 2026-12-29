@@ -10,6 +10,8 @@ import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 import kotlin.math.sqrt
@@ -20,23 +22,26 @@ class ClipEngine(private val context: Context) {
     private var visionSession: OrtSession? = null
     private var textSession: OrtSession? = null
 
+    @Volatile
+    var lastError: String? = null
+        private set
+
     val isReady: Boolean
         get() = visionSession != null && textSession != null
 
     suspend fun initialize(): Boolean = withContext(Dispatchers.IO) {
         if (isReady) return@withContext true
         return@withContext try {
-            // vision_encoder.onnx (~335 MB) Android Java heap limitini (256 MB) aştığı için
-            // readBytes() yerine diske akışla kopyalanıp doğrudan dosya yolundan yüklenir.
             val visionFile = copyAssetToFilesIfNeeded("vision_encoder.onnx")
             val textFile = copyAssetToFilesIfNeeded("text_encoder.onnx")
 
-            // En kararlı kurulum: varsayılan SessionOptions (NNAPI veya özel optimizasyon yok)
             val opts = OrtSession.SessionOptions()
             visionSession = env.createSession(visionFile.absolutePath, opts)
             textSession = env.createSession(textFile.absolutePath, opts)
+            lastError = null
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastError = "Init hatası: " + (e.message ?: e.javaClass.simpleName)
             false
         }
     }
@@ -69,38 +74,67 @@ class ClipEngine(private val context: Context) {
     }
 
     suspend fun prepareImageBuffer(uri: Uri): FloatBuffer? = withContext(Dispatchers.IO) {
-        val bitmap = decodeScaledBitmap(uri, 224) ?: return@withContext null
-        val buffer = bitmapToNormalizedCHW(bitmap)
-        bitmap.recycle()
-        buffer
+        try {
+            val bitmap = decodeScaledBitmap(uri, 224)
+            if (bitmap == null) {
+                lastError = "Bitmap çözülemedi"
+                return@withContext null
+            }
+            val buffer = bitmapToNormalizedCHW(bitmap)
+            bitmap.recycle()
+            buffer
+        } catch (e: Exception) {
+            lastError = "Prepare hatası: " + (e.message ?: e.javaClass.simpleName)
+            null
+        }
     }
 
     suspend fun encodePreparedBuffer(inputBuffer: FloatBuffer): FloatArray? = withContext(Dispatchers.IO) {
-        val session = visionSession ?: return@withContext null
-        inputBuffer.rewind()
-        val shape = longArrayOf(1, 3, 224, 224)
-        val inputName = session.inputNames.first()
-        OnnxTensor.createTensor(env, inputBuffer, shape).use { tensor ->
-            session.run(mapOf(inputName to tensor)).use { results ->
-                val raw = extractFirstFloatArray(results[0].value) ?: return@withContext null
-                l2Normalize(raw)
+        val session = visionSession
+        if (session == null) {
+            lastError = "visionSession null"
+            return@withContext null
+        }
+        try {
+            inputBuffer.rewind()
+            val shape = longArrayOf(1, 3, 224, 224)
+            val inputName = session.inputNames.first()
+            OnnxTensor.createTensor(env, inputBuffer, shape).use { tensor ->
+                session.run(mapOf(inputName to tensor)).use { results ->
+                    val firstVal = results[0].value
+                    val raw = extractFirstFloatArray(firstVal)
+                    if (raw == null) {
+                        lastError = "Çıktı tipi tanınmadı: " + (firstVal?.javaClass?.name ?: "null")
+                        return@withContext null
+                    }
+                    lastError = null
+                    l2Normalize(raw)
+                }
             }
+        } catch (e: Exception) {
+            lastError = "ONNX run hatası: " + (e.message ?: e.javaClass.simpleName)
+            null
         }
     }
 
     suspend fun encodeText(tokenIds: LongArray): FloatArray? = withContext(Dispatchers.IO) {
         val session = textSession ?: return@withContext null
-        val padded = LongArray(77)
-        val copyLen = minOf(tokenIds.size, 77)
-        System.arraycopy(tokenIds, 0, padded, 0, copyLen)
+        try {
+            val padded = LongArray(77)
+            val copyLen = minOf(tokenIds.size, 77)
+            System.arraycopy(tokenIds, 0, padded, 0, copyLen)
 
-        val shape = longArrayOf(1, 77)
-        val inputName = session.inputNames.first()
-        OnnxTensor.createTensor(env, LongBuffer.wrap(padded), shape).use { tensor ->
-            session.run(mapOf(inputName to tensor)).use { results ->
-                val raw = extractFirstFloatArray(results[0].value) ?: return@withContext null
-                l2Normalize(raw)
+            val shape = longArrayOf(1, 77)
+            val inputName = session.inputNames.first()
+            OnnxTensor.createTensor(env, LongBuffer.wrap(padded), shape).use { tensor ->
+                session.run(mapOf(inputName to tensor)).use { results ->
+                    val raw = extractFirstFloatArray(results[0].value) ?: return@withContext null
+                    l2Normalize(raw)
+                }
             }
+        } catch (e: Exception) {
+            lastError = "Text run hatası: " + (e.message ?: e.javaClass.simpleName)
+            null
         }
     }
 
@@ -123,7 +157,8 @@ class ClipEngine(private val context: Context) {
             val scaled = Bitmap.createScaledBitmap(decoded, targetSize, targetSize, true)
             if (scaled != decoded) decoded.recycle()
             scaled
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastError = "Decode hatası: " + (e.message ?: e.javaClass.simpleName)
             null
         }
     }
@@ -136,7 +171,9 @@ class ClipEngine(private val context: Context) {
         val mean = floatArrayOf(0.48145466f, 0.4578275f, 0.40821073f)
         val std = floatArrayOf(0.26862954f, 0.2613026f, 0.27577711f)
 
-        val buffer = FloatBuffer.allocate(3 * size * size)
+        val byteBuf = ByteBuffer.allocateDirect(3 * size * size * 4)
+            .order(ByteOrder.nativeOrder())
+        val buffer = byteBuf.asFloatBuffer()
         val planeSize = size * size
         for (i in 0 until planeSize) {
             val px = pixels[i]
@@ -152,8 +189,21 @@ class ClipEngine(private val context: Context) {
     }
 
     private fun extractFirstFloatArray(output: Any?): FloatArray? = when (output) {
-        is Array<*> -> (output.firstOrNull() as? FloatArray)
         is FloatArray -> output
+        is Array<*> -> {
+            val first = output.firstOrNull()
+            when (first) {
+                is FloatArray -> first
+                is Array<*> -> (first.firstOrNull() as? FloatArray)
+                else -> null
+            }
+        }
+        is FloatBuffer -> {
+            output.rewind()
+            val arr = FloatArray(output.remaining())
+            output.get(arr)
+            arr
+        }
         else -> null
     }
 
