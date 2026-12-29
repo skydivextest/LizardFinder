@@ -6,6 +6,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import androidx.documentfile.provider.DocumentFile
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -79,6 +81,39 @@ class GalleryRepository(private val context: Context) {
             }
             photos
         }
+
+    suspend fun loadTreePhotos(treeUri: Uri): List<GalleryPhoto> = withContext(Dispatchers.IO) {
+        val root = DocumentFile.fromTreeUri(context, treeUri) ?: return@withContext emptyList()
+        val photos = mutableListOf<GalleryPhoto>()
+        val pending = ArrayDeque<DocumentFile>()
+        pending.add(root)
+        val imageExtensions = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "bmp", "gif")
+
+        while (pending.isNotEmpty()) {
+            val directory = pending.removeLast()
+            for (file in directory.listFiles()) {
+                if (file.isDirectory) {
+                    pending.add(file)
+                } else if (file.isFile && (file.type?.startsWith("image/") == true ||
+                        file.name?.substringAfterLast('.', "")?.lowercase() in imageExtensions)) {
+                    val uri = file.uri
+                    val digest = MessageDigest.getInstance("SHA-256").digest(uri.toString().toByteArray())
+                    var rawId = 0L
+                    for (i in 0 until 8) rawId = (rawId shl 8) or (digest[i].toLong() and 0xffL)
+                    val stableId = -(rawId and Long.MAX_VALUE).coerceAtLeast(1L)
+                    photos.add(
+                        GalleryPhoto(
+                            mediaId = stableId,
+                            contentUri = uri,
+                            displayName = file.name ?: "image",
+                            dateModified = file.lastModified() / 1000L
+                        )
+                    )
+                }
+            }
+        }
+        photos.sortedByDescending { it.dateModified }
+    }
 
     suspend fun copyToAlbum(uris: List<Uri>, albumName: String): Int = withContext(Dispatchers.IO) {
         val safeName = albumName.trim().ifEmpty { "Lizards" }
