@@ -38,8 +38,10 @@ import com.local.lizardfinder.data.PhotoEmbeddingEntity
 import com.local.lizardfinder.media.GalleryRepository
 import com.local.lizardfinder.update.AppUpdate
 import com.local.lizardfinder.update.UpdateChecker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -84,11 +86,12 @@ fun LizardFinderScreen() {
 
     var query by remember { mutableStateOf("lizard") }
     var albumName by remember { mutableStateOf("Lizards") }
-    var threshold by remember { mutableFloatStateOf(0.25f) }
-    var statusText by remember { mutableStateOf("Hazır") }
+    var threshold by remember { mutableFloatStateOf(0.50f) }
+    var statusText by remember { mutableStateOf("Sürüm: v" + BuildConfig.VERSION_NAME + " — Hazır") }
     var isIndexing by remember { mutableStateOf(false) }
     var isSearching by remember { mutableStateOf(false) }
-    var progress by remember { mutableFloatStateOf(0f) }
+    var indexedCount by remember { mutableIntStateOf(0) }
+    var totalGalleryCount by remember { mutableIntStateOf(0) }
     var indexingJob by remember { mutableStateOf<Job?>(null) }
     var matches by remember { mutableStateOf<List<SearchMatch>>(emptyList()) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -101,33 +104,60 @@ fun LizardFinderScreen() {
         availableUpdate = UpdateChecker.checkForUpdate()
     }
 
+    LaunchedEffect(hasPermission) {
+        if (hasPermission) {
+            val existing = db.photoEmbeddingDao().count()
+            val total = galleryRepo.loadAllPhotos().size
+            indexedCount = existing
+            totalGalleryCount = total
+        }
+    }
+
     if (availableUpdate != null) {
-        val update = availableUpdate!!
+        val upd = availableUpdate!!
         AlertDialog(
             onDismissRequest = { if (!isUpdating) availableUpdate = null },
-            title = { Text("Yeni sürüm mevcut: " + update.tagName) },
+            title = { Text("Yeni sürüm mevcut: " + upd.tagName) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Güncelleme indirilecek. İmza anahtarı aynıysa indeksiniz korunur.")
+                    Text("İndeksiniz silinmeden doğrudan güncellenecektir.")
                     if (isUpdating) {
-                        LinearProgressIndicator(progress = { updateProgress }, modifier = Modifier.fillMaxWidth())
+                        LinearProgressIndicator(
+                            progress = { updateProgress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         Text("İndiriliyor: %" + (updateProgress * 100).toInt())
                     }
                 }
             },
             confirmButton = {
-                Button(enabled = !isUpdating, onClick = {
-                    scope.launch {
-                        isUpdating = true
-                        val ok = UpdateChecker.downloadAndInstall(context, update) { p -> updateProgress = p }
-                        isUpdating = false
-                        if (!ok) Toast.makeText(context, "Güncelleme indirilemedi", Toast.LENGTH_SHORT).show()
-                        else availableUpdate = null
+                Button(
+                    enabled = !isUpdating,
+                    onClick = {
+                        scope.launch {
+                            isUpdating = true
+                            val ok = UpdateChecker.downloadAndInstall(context, upd) { p ->
+                                updateProgress = p
+                            }
+                            isUpdating = false
+                            if (!ok) {
+                                Toast.makeText(context, "Güncelleme indirilemedi", Toast.LENGTH_SHORT).show()
+                            } else {
+                                availableUpdate = null
+                            }
+                        }
                     }
-                }) { Text("İndir ve Güncelle") }
+                ) {
+                    Text("İndir ve Güncelle")
+                }
             },
             dismissButton = {
-                TextButton(enabled = !isUpdating, onClick = { availableUpdate = null }) { Text("Daha Sonra") }
+                TextButton(
+                    enabled = !isUpdating,
+                    onClick = { availableUpdate = null }
+                ) {
+                    Text("Daha Sonra")
+                }
             }
         )
     }
@@ -136,22 +166,30 @@ fun LizardFinderScreen() {
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Yerel AI Galeri Bulucu", style = MaterialTheme.typography.headlineSmall)
-            TextButton(enabled = !isUpdating, onClick = {
-                scope.launch {
-                    statusText = "Güncelleme kontrol ediliyor..."
-                    val found = UpdateChecker.checkForUpdate()
-                    if (found != null) availableUpdate = found
-                    else statusText = "En güncel sürümü kullanıyorsunuz"
+            Text("Yerel AI Galeri Bulucu", style = MaterialTheme.typography.titleLarge)
+            TextButton(
+                enabled = !isUpdating,
+                onClick = {
+                    scope.launch {
+                        statusText = "Güncelleme kontrol ediliyor..."
+                        val found = UpdateChecker.checkForUpdate()
+                        if (found != null) {
+                            availableUpdate = found
+                        } else {
+                            statusText = "En güncel sürümü kullanıyorsunuz (v" + BuildConfig.VERSION_NAME + ")"
+                        }
+                    }
                 }
-            }) { Text("Güncelle") }
+            ) {
+                Text("Güncelle")
+            }
         }
 
         if (!hasPermission) {
@@ -181,10 +219,10 @@ fun LizardFinderScreen() {
             Slider(
                 value = threshold,
                 onValueChange = { threshold = it },
-                valueRange = 0.05f..0.90f
+                valueRange = 0.05f..0.95f
             )
             Text(
-                "Düşük eşik daha fazla kertenkeleyi yakalar; yanlış olanların tikini kaldırabilirsiniz.",
+                "Yüksek eşik sadece en net kertenkeleleri getirir; düşük eşik daha fazlasını yakalar.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -197,55 +235,70 @@ fun LizardFinderScreen() {
                     onClick = {
                         indexingJob = scope.launch {
                             isIndexing = true
-                            progress = 0f
-                            statusText = "Yapay zeka modeli yükleniyor..."
-                            val ready = clipEngine.initialize()
-                            if (!ready) {
-                                statusText = "Model dosyaları eksik."
-                                isIndexing = false
-                                return@launch
-                            }
-                            val allPhotos = galleryRepo.loadAllPhotos()
-                            val existingIds = db.photoEmbeddingDao().getAllIds().toSet()
-                            val toIndex = allPhotos.filter { it.mediaId !in existingIds }
-                            if (toIndex.isEmpty()) {
-                                statusText = "Tüm fotoğraflar zaten indekslenmiş. Toplam: " + db.photoEmbeddingDao().count()
-                                isIndexing = false
-                                return@launch
-                            }
-                            statusText = toIndex.size.toString() + " yeni fotoğraf taranıyor..."
-
                             val batch = mutableListOf<PhotoEmbeddingEntity>()
-                            for ((idx, photo) in toIndex.withIndex()) {
-                                if (!isActive) break
-                                val vec = clipEngine.encodeImage(photo.contentUri) ?: continue
-                                batch.add(
-                                    PhotoEmbeddingEntity.fromFloatArray(
-                                        photo.mediaId,
-                                        photo.contentUri.toString(),
-                                        photo.displayName,
-                                        photo.dateModified,
-                                        vec
+                            var wasCancelled = false
+                            try {
+                                statusText = "Yapay zeka modeli yükleniyor..."
+                                val ready = clipEngine.initialize()
+                                if (!ready) {
+                                    statusText = "Model dosyaları eksik."
+                                    return@launch
+                                }
+
+                                val allPhotos = galleryRepo.loadAllPhotos()
+                                totalGalleryCount = allPhotos.size
+                                val existingIds = db.photoEmbeddingDao().getAllIds().toSet()
+                                indexedCount = existingIds.size
+
+                                val toIndex = allPhotos.filter { it.mediaId !in existingIds }
+                                if (toIndex.isEmpty()) {
+                                    statusText = "Tüm fotoğraflar zaten indekslenmiş."
+                                    return@launch
+                                }
+
+                                statusText = toIndex.size.toString() + " yeni fotoğraf taranıyor..."
+                                for (photo in toIndex) {
+                                    if (!isActive) {
+                                        wasCancelled = true
+                                        break
+                                    }
+                                    val vec = clipEngine.encodeImage(photo.contentUri) ?: continue
+                                    batch.add(
+                                        PhotoEmbeddingEntity.fromFloatArray(
+                                            photo.mediaId,
+                                            photo.contentUri.toString(),
+                                            photo.displayName,
+                                            photo.dateModified,
+                                            vec
+                                        )
                                     )
-                                )
-                                val done = idx + 1
-                                progress = done.toFloat() / toIndex.size.toFloat()
-                                statusText = "İndekslendi: " + done + " / " + toIndex.size
-                                if (batch.size >= 10) {
-                                    db.photoEmbeddingDao().upsertAll(batch)
-                                    batch.clear()
+                                    indexedCount += 1
+                                    statusText = "Taranıyor: " + indexedCount + " / " + totalGalleryCount
+                                    if (batch.size >= 10) {
+                                        db.photoEmbeddingDao().upsertAll(batch.toList())
+                                        batch.clear()
+                                    }
+                                }
+                            } catch (_: CancellationException) {
+                                wasCancelled = true
+                            } catch (e: Exception) {
+                                statusText = "Hata: " + (e.message ?: "bilinmeyen")
+                            } finally {
+                                withContext(NonCancellable) {
+                                    if (batch.isNotEmpty()) {
+                                        db.photoEmbeddingDao().upsertAll(batch.toList())
+                                        batch.clear()
+                                    }
+                                    val saved = db.photoEmbeddingDao().count()
+                                    indexedCount = saved
+                                    statusText = if (wasCancelled) {
+                                        "Durduruldu. Kayıtlı: " + saved + " / " + totalGalleryCount
+                                    } else {
+                                        "Tamamlandı. Kayıtlı: " + saved + " / " + totalGalleryCount
+                                    }
+                                    isIndexing = false
                                 }
                             }
-                            if (batch.isNotEmpty()) {
-                                db.photoEmbeddingDao().upsertAll(batch)
-                            }
-                            val totalCount = db.photoEmbeddingDao().count()
-                            statusText = if (isActive) {
-                                "Tamamlandı. Toplam kayıtlı: " + totalCount
-                            } else {
-                                "Durduruldu. Şu ana kadar kayıtlı: " + totalCount
-                            }
-                            isIndexing = false
                         }
                     }
                 ) {
@@ -255,7 +308,6 @@ fun LizardFinderScreen() {
                 OutlinedButton(
                     onClick = {
                         indexingJob?.cancel()
-                        statusText = "Durduruluyor..."
                     }
                 ) {
                     Text("Durdur")
@@ -284,6 +336,7 @@ fun LizardFinderScreen() {
                         val negVecs = negPrompts.mapNotNull { clipEngine.encodeText(tok.tokenize(it)) }
 
                         val allIndexed = db.photoEmbeddingDao().getAll()
+                        indexedCount = allIndexed.size
                         if (allIndexed.isEmpty()) {
                             statusText = "Henüz indekslenmiş fotoğraf yok. Önce 'Galeriyi İndeksle'ye basın."
                             isSearching = false
@@ -301,11 +354,20 @@ fun LizardFinderScreen() {
             }
         }
 
-        if (isIndexing) {
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxWidth()
-            )
+        if (totalGalleryCount > 0) {
+            val overallProgress = (indexedCount.toFloat() / totalGalleryCount.toFloat()).coerceIn(0f, 1f)
+            val progressPct = (overallProgress * 100).toInt()
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                LinearProgressIndicator(
+                    progress = { overallProgress },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "İndeks: " + indexedCount + " / " + totalGalleryCount + " (%" + progressPct + ")",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
         Text(statusText, style = MaterialTheme.typography.bodyMedium)
