@@ -3,6 +3,8 @@ name: Build & Release Android APK
 on:
   push:
     branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
 
 # Serialize builds so a slower older run cannot publish after a newer run.
@@ -72,7 +74,7 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
 
       - name: Publish GitHub Release for in-app updates
-        if: env.HAS_STABLE_SIGNING == 'true'
+        if: env.HAS_STABLE_SIGNING == 'true' && github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
