@@ -1,4 +1,4 @@
-```kotlin
+kotlin
 package com.local.lizardfinder
 
 import android.Manifest
@@ -339,4 +339,3 @@ fun LizardFinderScreen() {
         }
     }
 }
-```
