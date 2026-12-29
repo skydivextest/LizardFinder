@@ -19,7 +19,7 @@ class ClipBpeTokenizer(context: Context) {
     private val contextLength = 77
 
     private val tokenRegex = Regex(
-        "<\\|startoftext\\|>|<\\|endoftext\\|>|'s|'t|'re|'ve|'m|'ll|'d|[\\p{L}]+|[\\p{N}]|[^\\s\\p{L}\\p{N}]+",
+        "<\\|startoftext\\|>|<\\|endoftext\\|>|'s|'t|'re|'ve|'m|'ll|'d|[\\p{L}]+|[\\p{N}]+|[^\\s\\p{L}\\p{N}]+",
         RegexOption.IGNORE_CASE
     )
 
