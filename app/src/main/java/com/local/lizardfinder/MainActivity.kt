@@ -36,6 +36,8 @@ import com.local.lizardfinder.ai.SearchMatch
 import com.local.lizardfinder.data.AppDatabase
 import com.local.lizardfinder.data.PhotoEmbeddingEntity
 import com.local.lizardfinder.media.GalleryRepository
+import com.local.lizardfinder.update.AppUpdate
+import com.local.lizardfinder.update.UpdateChecker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
@@ -91,13 +93,66 @@ fun LizardFinderScreen() {
     var matches by remember { mutableStateOf<List<SearchMatch>>(emptyList()) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
+    var availableUpdate by remember { mutableStateOf<AppUpdate?>(null) }
+    var isUpdating by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(Unit) {
+        availableUpdate = UpdateChecker.checkForUpdate()
+    }
+
+    if (availableUpdate != null) {
+        val update = availableUpdate!!
+        AlertDialog(
+            onDismissRequest = { if (!isUpdating) availableUpdate = null },
+            title = { Text("Yeni sürüm mevcut: " + update.tagName) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Güncelleme indirilecek. İmza anahtarı aynıysa indeksiniz korunur.")
+                    if (isUpdating) {
+                        LinearProgressIndicator(progress = { updateProgress }, modifier = Modifier.fillMaxWidth())
+                        Text("İndiriliyor: %" + (updateProgress * 100).toInt())
+                    }
+                }
+            },
+            confirmButton = {
+                Button(enabled = !isUpdating, onClick = {
+                    scope.launch {
+                        isUpdating = true
+                        val ok = UpdateChecker.downloadAndInstall(context, update) { p -> updateProgress = p }
+                        isUpdating = false
+                        if (!ok) Toast.makeText(context, "Güncelleme indirilemedi", Toast.LENGTH_SHORT).show()
+                        else availableUpdate = null
+                    }
+                }) { Text("İndir ve Güncelle") }
+            },
+            dismissButton = {
+                TextButton(enabled = !isUpdating, onClick = { availableUpdate = null }) { Text("Daha Sonra") }
+            }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Yerel AI Galeri Bulucu", style = MaterialTheme.typography.headlineSmall)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Yerel AI Galeri Bulucu", style = MaterialTheme.typography.headlineSmall)
+            TextButton(enabled = !isUpdating, onClick = {
+                scope.launch {
+                    statusText = "Güncelleme kontrol ediliyor..."
+                    val found = UpdateChecker.checkForUpdate()
+                    if (found != null) availableUpdate = found
+                    else statusText = "En güncel sürümü kullanıyorsunuz"
+                }
+            }) { Text("Güncelle") }
+        }
 
         if (!hasPermission) {
             Button(onClick = {
