@@ -59,6 +59,7 @@ def main():
         input_names=["pixel_values"],
         output_names=["image_features"],
         opset_version=17,
+        dynamo=False,
     )
 
     print("Exporting text_encoder.onnx...")
@@ -70,6 +71,7 @@ def main():
         input_names=["input_ids"],
         output_names=["text_features"],
         opset_version=17,
+        dynamo=False,
     )
     print("Done! Assets written to", OUT_DIR)
 
