@@ -9,7 +9,6 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 import kotlin.math.sqrt
@@ -26,39 +25,18 @@ class ClipEngine(private val context: Context) {
     suspend fun initialize(): Boolean = withContext(Dispatchers.IO) {
         if (isReady) return@withContext true
         return@withContext try {
-            val visionFile = copyAssetToCacheIfNeeded("vision_encoder.onnx")
-            val textFile = copyAssetToCacheIfNeeded("text_encoder.onnx")
-
-            // v1'de saniyede ~5 fotoğraf hızıyla sorunsuz çalışan sade ve kararlı oturum ayarları
-            val opts = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(4)
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-            }
-            visionSession = env.createSession(visionFile.absolutePath, opts)
-            textSession = env.createSession(textFile.absolutePath, opts)
-
-            isReady
+            // v1'de saniyede ~5 fotoğraf hızıyla sorunsuz çalışan birebir aynı kurulum
+            val visionBytes = context.assets.open("vision_encoder.onnx").readBytes()
+            val textBytes = context.assets.open("text_encoder.onnx").readBytes()
+            val opts = OrtSession.SessionOptions()
+            visionSession = env.createSession(visionBytes, opts)
+            textSession = env.createSession(textBytes, opts)
+            true
         } catch (_: Exception) {
             false
         }
     }
 
-    private fun copyAssetToCacheIfNeeded(assetName: String): File {
-        val outFile = File(context.filesDir, assetName)
-        if (!outFile.exists() || outFile.length() == 0L) {
-            context.assets.open(assetName).use { input ->
-                outFile.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-            }
-        }
-        return outFile
-    }
-
-    /**
-     * Paralel ön yükleme (Producer) için görseli doğrudan BitmapFactory ile güvenli ve hızlı okur.
-     * (loadThumbnail bazı Xiaomi/ColorOS/HyperOS cihazlarda kilitlenebildiği için kaldırıldı.)
-     */
     suspend fun prepareImageBuffer(uri: Uri): FloatBuffer? = withContext(Dispatchers.IO) {
         val bitmap = decodeScaledBitmap(uri, 224) ?: return@withContext null
         val buffer = bitmapToNormalizedCHW(bitmap)
@@ -66,7 +44,7 @@ class ClipEngine(private val context: Context) {
         buffer
     }
 
-    suspend fun encodePreparedBuffer(inputBuffer: FloatBuffer): FloatArray? = withContext(Dispatchers.Default) {
+    suspend fun encodePreparedBuffer(inputBuffer: FloatBuffer): FloatArray? = withContext(Dispatchers.IO) {
         val session = visionSession ?: return@withContext null
         inputBuffer.rewind()
         val shape = longArrayOf(1, 3, 224, 224)
@@ -95,15 +73,6 @@ class ClipEngine(private val context: Context) {
         }
     }
 
-    private fun ensureExactSize(bitmap: Bitmap, targetSize: Int): Bitmap {
-        if (bitmap.width == targetSize && bitmap.height == targetSize) {
-            return bitmap
-        }
-        val scaled = Bitmap.createScaledBitmap(bitmap, targetSize, targetSize, true)
-        if (scaled != bitmap) bitmap.recycle()
-        return scaled
-    }
-
     private fun decodeScaledBitmap(uri: Uri, targetSize: Int): Bitmap? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -120,7 +89,9 @@ class ClipEngine(private val context: Context) {
             val decoded = context.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, opts)
             } ?: return null
-            ensureExactSize(decoded, targetSize)
+            val scaled = Bitmap.createScaledBitmap(decoded, targetSize, targetSize, true)
+            if (scaled != decoded) decoded.recycle()
+            scaled
         } catch (_: Exception) {
             null
         }
