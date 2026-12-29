@@ -35,7 +35,6 @@ import com.local.lizardfinder.ai.HighRecallMatcher
 import com.local.lizardfinder.ai.SearchMatch
 import com.local.lizardfinder.data.AppDatabase
 import com.local.lizardfinder.data.PhotoEmbeddingEntity
-import com.local.lizardfinder.media.GalleryPhoto
 import com.local.lizardfinder.media.GalleryRepository
 import com.local.lizardfinder.update.AppUpdate
 import com.local.lizardfinder.update.UpdateChecker
@@ -43,16 +42,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.nio.FloatBuffer
-
-private data class PreparedPhoto(
-    val photo: GalleryPhoto,
-    val buffer: FloatBuffer
-)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -257,17 +249,16 @@ fun LizardFinderScreen() {
                             isIndexing = true
                             val batch = mutableListOf<PhotoEmbeddingEntity>()
                             var wasCancelled = false
-                            val preparedChannel = Channel<PreparedPhoto>(capacity = 8)
-                            val workChannel = Channel<GalleryPhoto>(capacity = Channel.UNLIMITED)
-                            var producerJob: Job? = null
+                            var skipped = 0
                             try {
-                                statusText = "Yapay zeka modeli yükleniyor..."
+                                statusText = "Aşama 1: Model yükleniyor..."
                                 val ready = clipEngine.initialize()
                                 if (!ready) {
-                                    statusText = "Model dosyaları eksik."
+                                    statusText = "Model yüklenemedi (dosyaları kontrol edin)."
                                     return@launch
                                 }
 
+                                statusText = "Aşama 2: Galeri listesi okunuyor..."
                                 val allPhotos = galleryRepo.loadAllPhotos(onlyCamera = onlyCamera)
                                 totalGalleryCount = allPhotos.size
                                 val existingIds = db.photoEmbeddingDao().getAllIds().toSet()
@@ -279,63 +270,59 @@ fun LizardFinderScreen() {
                                     return@launch
                                 }
 
-                                statusText = toIndex.size.toString() + " yeni fotoğraf paralel ön yüklemeyle taranıyor..."
-
-                                for (p in toIndex) {
-                                    workChannel.send(p)
-                                }
-                                workChannel.close()
-
-                                // Producer: 2 paralel IO işçisi sıradaki fotoğrafları önceden 224x224 FloatBuffer yapar
-                                producerJob = launch(Dispatchers.IO) {
-                                    val workers = (1..2).map {
-                                        launch {
-                                            for (photo in workChannel) {
-                                                if (!isActive) break
-                                                val buf = clipEngine.prepareImageBuffer(photo.contentUri)
-                                                if (buf != null) {
-                                                    preparedChannel.send(PreparedPhoto(photo, buf))
-                                                }
-                                            }
-                                        }
-                                    }
-                                    workers.forEach { it.join() }
-                                    preparedChannel.close()
-                                }
-
-                                // Consumer: ONNX model disk beklemeden sürekli sıradaki hazır tamponu işler
-                                var doneInSession = 0
-                                for (item in preparedChannel) {
+                                for ((idx, photo) in toIndex.withIndex()) {
                                     if (!isActive) {
                                         wasCancelled = true
                                         break
                                     }
-                                    val vec = clipEngine.encodePreparedBuffer(item.buffer) ?: continue
-                                    batch.add(
-                                        PhotoEmbeddingEntity.fromFloatArray(
-                                            item.photo.mediaId,
-                                            item.photo.contentUri.toString(),
-                                            item.photo.displayName,
-                                            item.photo.dateModified,
-                                            vec
+                                    try {
+                                        if (idx == 0) {
+                                            statusText = "Aşama 3: Görsel okunuyor (" + photo.displayName + ")..."
+                                        }
+                                        val buf = clipEngine.prepareImageBuffer(photo.contentUri)
+                                        if (buf == null) {
+                                            skipped += 1
+                                            if (idx == 0) {
+                                                statusText = "İlk görsel okunamadı, atlandı (" + photo.displayName + ")"
+                                            }
+                                            continue
+                                        }
+                                        if (idx == 0) {
+                                            statusText = "Aşama 4: AI çalışıyor (" + photo.displayName + ")..."
+                                        }
+                                        val vec = clipEngine.encodePreparedBuffer(buf)
+                                        if (vec == null) {
+                                            skipped += 1
+                                            continue
+                                        }
+                                        batch.add(
+                                            PhotoEmbeddingEntity.fromFloatArray(
+                                                photo.mediaId,
+                                                photo.contentUri.toString(),
+                                                photo.displayName,
+                                                photo.dateModified,
+                                                vec
+                                            )
                                         )
-                                    )
-                                    doneInSession += 1
-                                    indexedCount += 1
-                                    statusText = "Taranıyor: " + doneInSession + " / " + toIndex.size
-                                    if (batch.size >= 25) {
-                                        db.photoEmbeddingDao().upsertAll(batch.toList())
-                                        batch.clear()
+                                        indexedCount += 1
+                                        statusText = "Taranıyor: " + indexedCount + " / " + totalGalleryCount +
+                                            (if (skipped > 0) " (atlanan: " + skipped + ")" else "")
+                                        if (batch.size >= 15) {
+                                            db.photoEmbeddingDao().upsertAll(batch.toList())
+                                            batch.clear()
+                                        }
+                                    } catch (ce: CancellationException) {
+                                        throw ce
+                                    } catch (e: Exception) {
+                                        skipped += 1
+                                        statusText = "Bir görsel atlandı: " + (e.message ?: "hata")
                                     }
                                 }
                             } catch (_: CancellationException) {
                                 wasCancelled = true
                             } catch (e: Exception) {
-                                statusText = "Hata: " + (e.message ?: "bilinmeyen")
+                                statusText = "Genel hata: " + (e.message ?: "bilinmeyen")
                             } finally {
-                                producerJob?.cancel()
-                                workChannel.close()
-                                preparedChannel.close()
                                 withContext(NonCancellable) {
                                     if (batch.isNotEmpty()) {
                                         db.photoEmbeddingDao().upsertAll(batch.toList())
@@ -344,9 +331,9 @@ fun LizardFinderScreen() {
                                     val saved = db.photoEmbeddingDao().count()
                                     indexedCount = saved
                                     statusText = if (wasCancelled) {
-                                        "Durduruldu. Kayıtlı: " + saved
+                                        "Durduruldu. Kayıtlı: " + saved + " (atlanan: " + skipped + ")"
                                     } else {
-                                        "Tamamlandı. Kayıtlı: " + saved
+                                        "Tamamlandı. Kayıtlı: " + saved + " (atlanan: " + skipped + ")"
                                     }
                                     isIndexing = false
                                 }
@@ -374,7 +361,7 @@ fun LizardFinderScreen() {
                         statusText = "Arama hazırlanıyor..."
                         val ready = clipEngine.initialize()
                         if (!ready) {
-                            statusText = "Model dosyaları eksik."
+                            statusText = "Model yüklenemedi."
                             isSearching = false
                             return@launch
                         }
@@ -390,7 +377,7 @@ fun LizardFinderScreen() {
                         val allIndexed = db.photoEmbeddingDao().getAll()
                         indexedCount = allIndexed.size
                         if (allIndexed.isEmpty()) {
-                            statusText = "Henüz indekslenmiş fotoğraf yok. Önce 'Galeriyi İndeksle'ye basın."
+                            statusText = "Henüz indekslenmiş fotoğraf yok."
                             isSearching = false
                             return@launch
                         }
