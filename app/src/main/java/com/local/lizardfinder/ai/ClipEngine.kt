@@ -7,8 +7,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
-import android.util.Size
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -31,27 +29,17 @@ class ClipEngine(private val context: Context) {
             val visionFile = copyAssetToCacheIfNeeded("vision_encoder.onnx")
             val textFile = copyAssetToCacheIfNeeded("text_encoder.onnx")
 
-            val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-
-            visionSession = createCpuSession(visionFile.absolutePath, cpuThreads)
-            textSession = createCpuSession(textFile.absolutePath, cpuThreads)
+            // v1'de saniyede ~5 fotoğraf hızıyla sorunsuz çalışan sade ve kararlı oturum ayarları
+            val opts = OrtSession.SessionOptions().apply {
+                setIntraOpNumThreads(4)
+                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+            }
+            visionSession = env.createSession(visionFile.absolutePath, opts)
+            textSession = env.createSession(textFile.absolutePath, opts)
 
             isReady
         } catch (_: Exception) {
             false
-        }
-    }
-
-    private fun createCpuSession(modelPath: String, threads: Int): OrtSession? {
-        return try {
-            val opts = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(threads)
-                setInterOpNumThreads(1)
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            }
-            env.createSession(modelPath, opts)
-        } catch (_: Exception) {
-            null
         }
     }
 
@@ -68,18 +56,16 @@ class ClipEngine(private val context: Context) {
     }
 
     /**
-     * Paralel ön yükleme (Producer) için görseli okuyup 224x224 CHW FloatBuffer'a çevirir.
+     * Paralel ön yükleme (Producer) için görseli doğrudan BitmapFactory ile güvenli ve hızlı okur.
+     * (loadThumbnail bazı Xiaomi/ColorOS/HyperOS cihazlarda kilitlenebildiği için kaldırıldı.)
      */
     suspend fun prepareImageBuffer(uri: Uri): FloatBuffer? = withContext(Dispatchers.IO) {
-        val bitmap = loadFastThumbnailOrDecode(uri, 224) ?: return@withContext null
+        val bitmap = decodeScaledBitmap(uri, 224) ?: return@withContext null
         val buffer = bitmapToNormalizedCHW(bitmap)
         bitmap.recycle()
         buffer
     }
 
-    /**
-     * Hazır FloatBuffer'ı ONNX vision modelinden geçirip normalize edilmiş vektör döndürür.
-     */
     suspend fun encodePreparedBuffer(inputBuffer: FloatBuffer): FloatArray? = withContext(Dispatchers.Default) {
         val session = visionSession ?: return@withContext null
         inputBuffer.rewind()
@@ -109,22 +95,6 @@ class ClipEngine(private val context: Context) {
         }
     }
 
-    private fun loadFastThumbnailOrDecode(uri: Uri, targetSize: Int): Bitmap? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                val thumb = context.contentResolver.loadThumbnail(
-                    uri,
-                    Size(targetSize, targetSize),
-                    null
-                )
-                return ensureExactSize(thumb, targetSize)
-            } catch (_: Exception) {
-                // Fallback'e geç
-            }
-        }
-        return decodeScaledBitmap(uri, targetSize)
-    }
-
     private fun ensureExactSize(bitmap: Bitmap, targetSize: Int): Bitmap {
         if (bitmap.width == targetSize && bitmap.height == targetSize) {
             return bitmap
@@ -140,6 +110,8 @@ class ClipEngine(private val context: Context) {
             context.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, bounds)
             }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
             var sample = 1
             while (bounds.outWidth / sample > targetSize * 2 && bounds.outHeight / sample > targetSize * 2) {
                 sample *= 2
