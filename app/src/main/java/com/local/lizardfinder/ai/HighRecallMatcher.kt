@@ -14,45 +14,66 @@ object HighRecallMatcher {
         val clean = query.trim().lowercase()
         return if (clean in setOf("lizard", "kertenkele", "gecko", "reptile")) {
             listOf(
-                "a photo of a lizard",
-                "a close-up photo of a lizard",
-                "a lizard on a rock or wall",
-                "a gecko or small reptile",
-                "a wild lizard outdoors"
+                "a real photograph of a lizard",
+                "a real lizard on rocks, ground, or wall",
+                "a close-up photograph of a gecko or lizard"
             )
         } else {
             listOf(
-                "a photo of $clean",
-                "a close-up of $clean",
-                "$clean outdoors",
-                "a clear picture of $clean"
+                "a real photograph of $clean",
+                "a close-up photo of $clean"
             )
         }
     }
 
     val defaultNegativePrompts = listOf(
-        "a photo of a person",
+        // İnsan & portre
+        "a photo of a person or face",
+        "a portrait of a man",
         "a selfie",
-        "a landscape without animals",
+        "a black and white drawing or historical portrait",
+        // Metin, meme, ekran görüntüsü
+        "a meme with text on a white background",
+        "black text on a white background",
+        "a screenshot of a phone or chat",
+        // Çizim / 3D / oyuncak
+        "a 3d render or cartoon dinosaur",
+        "an illustration or drawing",
+        "a green drawing on a white background",
+        // Diğer hayvanlar
+        "a donkey, horse, or farm animal",
+        "a cat or dog",
+        "a bird or insect",
+        // Genel sahneler
+        "a landscape without reptiles",
+        "empty rocks without any animal",
         "a building or city street",
         "food on a plate",
-        "a screenshot of a phone",
-        "a car or vehicle",
-        "a cat or dog"
+        "a car or vehicle"
     )
 
+    /**
+     * Daha gerçekçi olasılık puanlaması:
+     * - Pozitif ifadelerin ORTALAMASINI alır (tek bir genel ifadenin şişirmesini önler)
+     * - Genişletilmiş negatif kategorilerle kıyaslar (meme, yazı, çizim, portre, diğer hayvanlar)
+     * - Daha dengeli temperature (35f) kullanır
+     */
     fun findAllMatches(
         photos: List<PhotoEmbeddingEntity>,
         positiveEmbeddings: List<FloatArray>,
         negativeEmbeddings: List<FloatArray>,
-        threshold: Float = 0.25f,
-        temperature: Float = 100f
+        threshold: Float = 0.50f,
+        temperature: Float = 35f
     ): List<SearchMatch> {
         if (positiveEmbeddings.isEmpty()) return emptyList()
 
         return photos.mapNotNull { photo ->
             val imgVec = photo.toFloatArray()
-            val posScore = positiveEmbeddings.maxOf { ClipEngine.cosineSimilarity(imgVec, it) }
+            val posScore = positiveEmbeddings
+                .map { ClipEngine.cosineSimilarity(imgVec, it) }
+                .average()
+                .toFloat()
+
             val negScores = negativeEmbeddings.map { ClipEngine.cosineSimilarity(imgVec, it) }
 
             val prob = if (negScores.isEmpty()) {
@@ -60,7 +81,9 @@ object HighRecallMatcher {
             } else {
                 val maxScore = maxOf(posScore, negScores.max())
                 val posExp = exp((posScore - maxScore) * temperature)
-                val negExpSum = negScores.sumOf { exp((it - maxScore) * temperature).toDouble() }.toFloat()
+                val negExpSum = negScores
+                    .sumOf { exp((it - maxScore) * temperature).toDouble() }
+                    .toFloat()
                 posExp / (posExp + negExpSum)
             }
 
