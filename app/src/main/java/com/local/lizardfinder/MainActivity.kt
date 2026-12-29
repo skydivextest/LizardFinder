@@ -1,4 +1,3 @@
-kotlin
 package com.local.lizardfinder
 
 import android.Manifest
