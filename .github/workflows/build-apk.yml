@@ -2,8 +2,13 @@ name: Build & Release Android APK
 
 on:
   push:
-    branches: [ main, master, 'fix/safe-clip-search-and-stability' ]
+    branches: [ main, master ]
   workflow_dispatch:
+
+# Serialize builds so a slower older run cannot publish after a newer run.
+concurrency:
+  group: lizardfinder-build-release
+  cancel-in-progress: false
 
 permissions:
   contents: write
