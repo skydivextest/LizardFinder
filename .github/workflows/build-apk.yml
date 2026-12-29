@@ -20,7 +20,7 @@ jobs:
       - name: Install Python dependencies and export CLIP ONNX models
         run: |
           pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
-          pip install --no-cache-dir transformers onnx
+          pip install --no-cache-dir transformers==4.46.3 onnx==1.17.0
           python scripts/export_clip_onnx.py
           ls -lh app/src/main/assets/
 
