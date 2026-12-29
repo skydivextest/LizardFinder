@@ -91,25 +91,6 @@ fun LizardFinderScreen() {
         ActivityResultContracts.RequestPermission()
     ) { granted -> hasPermission = granted }
 
-    val folderPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: SecurityException) { }
-            isLoadingFolder = true
-            manualFolderPhotos = null
-            manualFolderUri = uri
-            manualFolderName = uri.lastPathSegment?.substringAfterLast(':') ?: "Seçilen klasör"
-            matches = emptyList()
-            selectedIds = emptySet()
-        }
-    }
-
     var query by remember { mutableStateOf("lizard") }
     var albumName by remember { mutableStateOf("Lizards") }
     var threshold by remember { mutableFloatStateOf(0.50f) }
@@ -130,6 +111,26 @@ fun LizardFinderScreen() {
     var availableUpdate by remember { mutableStateOf<AppUpdate?>(null) }
     var isUpdating by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableFloatStateOf(0f) }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) { }
+            isLoadingFolder = true
+            manualFolderPhotos = null
+            manualFolderUri = uri
+            manualFolderName = uri.lastPathSegment?.substringAfterLast(':') ?: "Seçilen klasör"
+            matches = emptyList()
+            selectedIds = emptySet()
+        }
+    }
+
 
     LaunchedEffect(Unit) {
         availableUpdate = UpdateChecker.checkForUpdate()
