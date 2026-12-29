@@ -78,7 +78,7 @@ class ClipBpeTokenizer(context: Context) {
         cache[token]?.let { return it }
         if (token.isEmpty()) return ""
 
-        var word = token.dropLast(1).map { it.toString() } + listOf("\${token.last()}</w>")
+        var word = token.dropLast(1).map { it.toString() } + listOf(token.last() + "</w>")
         if (word.size == 1) {
             val single = word[0]
             cache[token] = single
