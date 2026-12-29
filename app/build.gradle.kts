@@ -5,6 +5,9 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val appVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 1
+val appVersionName = (project.findProperty("appVersionName") as? String) ?: "1.0.1"
+
 android {
     namespace = "com.local.lizardfinder"
     compileSdk = 35
@@ -13,12 +16,35 @@ android {
         applicationId = "com.local.lizardfinder"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
+    }
+
+    val signingStorePath = System.getenv("ANDROID_SIGNING_STORE_FILE")
+    val signingStorePassword = System.getenv("ANDROID_SIGNING_STORE_PASSWORD")
+    val signingKeyAlias = System.getenv("ANDROID_SIGNING_KEY_ALIAS")
+    val signingKeyPassword = System.getenv("ANDROID_SIGNING_KEY_PASSWORD")
+
+    if (!signingStorePath.isNullOrBlank() && !signingStorePassword.isNullOrBlank() &&
+        !signingKeyAlias.isNullOrBlank() && !signingKeyPassword.isNullOrBlank()) {
+        signingConfigs {
+            create("fixedDebug") {
+                storeFile = file(signingStorePath)
+                storePassword = signingStorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
+            }
+        }
+        buildTypes {
+            getByName("debug") {
+                signingConfig = signingConfigs.getByName("fixedDebug")
+            }
+        }
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     androidResources {
