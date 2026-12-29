@@ -51,7 +51,7 @@ class GalleryRepository(private val context: Context) {
                     MediaStore.Images.Media.DATA + " LIKE ?"
                 }
                 selectionArgs = patterns.map { pattern ->
-                    "%" + pattern.removePrefix("%").removeSuffix("%")
+                    "%" + pattern.removePrefix("%")
                 }.toTypedArray()
             } else {
                 selection = null
