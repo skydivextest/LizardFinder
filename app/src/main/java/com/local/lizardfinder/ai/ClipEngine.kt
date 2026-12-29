@@ -33,23 +33,10 @@ class ClipEngine(private val context: Context) {
 
             val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
 
-            // Vision modeli: önce NNAPI + çok çekirdekli optimizasyon dene, olmazsa CPU'ya düş
-            visionSession = createOptimizedSession(
-                modelPath = visionFile.absolutePath,
-                threads = cpuThreads,
-                useNnapi = true
-            ) ?: createOptimizedSession(
-                modelPath = visionFile.absolutePath,
-                threads = cpuThreads,
-                useNnapi = false
-            )
-
-            // Text modeli çok küçük olduğu için optimize CPU oturumu hızlı ve kararlıdır
-            textSession = createOptimizedSession(
-                modelPath = textFile.absolutePath,
-                threads = cpuThreads,
-                useNnapi = false
-            )
+            // NNAPI bazı cihazlarda ilk session.run() çağrısında takıldığı için
+            // kararlı ve hızlı çok çekirdekli CPU oturumu kullanılır.
+            visionSession = createCpuSession(visionFile.absolutePath, cpuThreads)
+            textSession = createCpuSession(textFile.absolutePath, cpuThreads)
 
             isReady
         } catch (_: Exception) {
@@ -57,19 +44,12 @@ class ClipEngine(private val context: Context) {
         }
     }
 
-    private fun createOptimizedSession(
-        modelPath: String,
-        threads: Int,
-        useNnapi: Boolean
-    ): OrtSession? {
+    private fun createCpuSession(modelPath: String, threads: Int): OrtSession? {
         return try {
             val opts = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(threads)
                 setInterOpNumThreads(1)
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                if (useNnapi) {
-                    addNnapi()
-                }
             }
             env.createSession(modelPath, opts)
         } catch (_: Exception) {
@@ -121,11 +101,6 @@ class ClipEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Android 10+ (API 29+) cihazlarda sistemin hazır önizlemesini (loadThumbnail) kullanır;
-     * bu sayede yüksek çözünürlüklü JPEG çözme maliyeti ortadan kalkar.
-     * Hata olursa veya eski sürümde standart BitmapFactory yöntemine düşer.
-     */
     private fun loadFastThumbnailOrDecode(uri: Uri, targetSize: Int): Bitmap? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
