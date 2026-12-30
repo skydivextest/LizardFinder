@@ -29,7 +29,15 @@ jobs:
         with:
           python-version: '3.11'
 
+            - name: Cache CLIP ONNX models
+        id: onnx-cache
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets
+          key: clip-onnx-${{ hashFiles('scripts/export_clip_onnx.py') }}
+
       - name: Export CLIP ONNX models
+        if: steps.onnx-cache.outputs.cache-hit != 'true'
         run: |
           pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
           pip install --no-cache-dir transformers onnx
