@@ -1,5 +1,6 @@
 package com.local.lizardfinder.ai
 
+import android.content.Context
 import com.local.lizardfinder.data.PhotoEmbeddingEntity
 import kotlin.math.exp
 
@@ -23,6 +24,34 @@ data class SearchDiagnostics(
         val negStr = "%.3f".format(maxNeg)
         val probPct = (maxProb * 100f).toInt()
         return "img=$imgDim txt=$txtDim uyumsuz=$sizeMismatchCount bozuk=$nanOrZeroCount maxPos=$posStr maxNeg=$negStr maxProb=%$probPct"
+    }
+}
+
+object FeedbackStore {
+    private const val PREFS_NAME = "lizardfinder_feedback"
+
+    private fun keyFor(query: String): String {
+        val normalized = query.trim().lowercase().ifEmpty { "default" }
+        return "rejected_$normalized"
+    }
+
+    fun getRejectedIds(context: Context, query: String): Set<Long> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getStringSet(keyFor(query), emptySet()) ?: emptySet()
+        return raw.mapNotNull { it.toLongOrNull() }.toSet()
+    }
+
+    fun addRejectedId(context: Context, query: String, mediaId: Long): Set<Long> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val current = (prefs.getStringSet(keyFor(query), emptySet()) ?: emptySet()).toMutableSet()
+        current.add(mediaId.toString())
+        prefs.edit().putStringSet(keyFor(query), current).apply()
+        return current.mapNotNull { it.toLongOrNull() }.toSet()
+    }
+
+    fun clearRejected(context: Context, query: String) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().remove(keyFor(query)).apply()
     }
 }
 
@@ -80,10 +109,19 @@ object HighRecallMatcher {
         negativeEmbeddings: List<FloatArray>,
         threshold: Float = 0.50f,
         temperature: Float = 18f,
-        minPosSimilarity: Float = 0.23f
+        minPosSimilarity: Float = 0.23f,
+        rejectedIds: Set<Long> = emptySet(),
+        rejectedVectors: List<FloatArray> = emptyList()
     ): List<SearchMatch> {
         return findAllMatchesWithDiagnostics(
-            photos, positiveEmbeddings, negativeEmbeddings, threshold, temperature, minPosSimilarity
+            photos,
+            positiveEmbeddings,
+            negativeEmbeddings,
+            threshold,
+            temperature,
+            minPosSimilarity,
+            rejectedIds,
+            rejectedVectors
         ).first
     }
 
@@ -93,7 +131,9 @@ object HighRecallMatcher {
         negativeEmbeddings: List<FloatArray>,
         threshold: Float = 0.50f,
         temperature: Float = 18f,
-        minPosSimilarity: Float = 0.23f
+        minPosSimilarity: Float = 0.23f,
+        rejectedIds: Set<Long> = emptySet(),
+        rejectedVectors: List<FloatArray> = emptyList()
     ): Pair<List<SearchMatch>, SearchDiagnostics> {
         val txtDim = positiveEmbeddings.firstOrNull()?.size ?: 0
         val imgDim = photos.firstOrNull()?.toFloatArray()?.size ?: 0
@@ -110,6 +150,7 @@ object HighRecallMatcher {
             )
         }
 
+        val validVisualNegs = rejectedVectors.filter { !isInvalidVector(it) }
         var sizeMismatch = 0
         var nanOrZero = 0
         var maxPosSeen = Float.NEGATIVE_INFINITY
@@ -117,6 +158,8 @@ object HighRecallMatcher {
         var maxProbSeen = 0f
 
         val results = photos.mapNotNull { photo ->
+            if (photo.mediaId in rejectedIds) return@mapNotNull null
+
             val imgVec = photo.toFloatArray()
             if (isInvalidVector(imgVec)) {
                 nanOrZero++
@@ -132,14 +175,24 @@ object HighRecallMatcher {
             val posScore = validPositive.maxOf { ClipEngine.cosineSimilarity(imgVec, it) }
             if (posScore > maxPosSeen) maxPosSeen = posScore
 
-            // Mutlak benzerlik tabanı: kertenkeleye gerçekten benzemeyenleri ele.
             if (posScore < minPosSimilarity) return@mapNotNull null
 
-            val hardestNegative = negativeEmbeddings
+            val hardestTextNegative = negativeEmbeddings
                 .asSequence()
                 .filter { it.size == imgVec.size && !isInvalidVector(it) }
                 .map { ClipEngine.cosineSimilarity(imgVec, it) }
                 .maxOrNull() ?: 0f
+
+            // "Bu değil" olarak işaretlenen fotoğraflara görsel benzerlik kontrolü.
+            val hardestVisualNegative = validVisualNegs
+                .asSequence()
+                .filter { it.size == imgVec.size }
+                .map { ClipEngine.cosineSimilarity(imgVec, it) }
+                .maxOrNull() ?: 0f
+
+            if (hardestVisualNegative >= 0.80f) return@mapNotNull null
+
+            val hardestNegative = maxOf(hardestTextNegative, hardestVisualNegative * 0.45f)
             if (hardestNegative > maxNegSeen) maxNegSeen = hardestNegative
 
             val margin = posScore - hardestNegative
