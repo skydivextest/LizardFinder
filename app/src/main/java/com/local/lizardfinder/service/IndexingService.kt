@@ -15,6 +15,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.local.lizardfinder.MainActivity
+import com.local.lizardfinder.R
 import com.local.lizardfinder.ai.ClipEngine
 import com.local.lizardfinder.data.AppDatabase
 import com.local.lizardfinder.data.PhotoEmbeddingEntity
@@ -174,7 +175,7 @@ class IndexingService : Service() {
                         }
                     }
 
-                    if (batch.size >= 30) {
+                    if (batch.size >= 50) {
                         db.photoEmbeddingDao().upsertAll(batch.toList())
                         batch.clear()
                     }
@@ -294,7 +295,7 @@ class IndexingService : Service() {
 
         val pctText = if (max > 0) " (%${((progress.toFloat() / max) * 100).toInt()})" else ""
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_gallery)
+            .setSmallIcon(R.drawable.ic_stat_lizard)
             .setContentTitle("Galeri indeksleniyor$pctText")
             .setContentText(text.lineSequence().firstOrNull() ?: text)
             .setContentIntent(openPending)
@@ -321,7 +322,7 @@ class IndexingService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_gallery)
+            .setSmallIcon(R.drawable.ic_stat_lizard)
             .setContentTitle("İndeksleme durumu")
             .setContentText(text.lineSequence().firstOrNull() ?: text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
