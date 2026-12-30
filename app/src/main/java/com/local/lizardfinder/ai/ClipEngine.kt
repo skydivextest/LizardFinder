@@ -22,6 +22,12 @@ class ClipEngine(private val context: Context) {
     private var visionSession: OrtSession? = null
     private var textSession: OrtSession? = null
 
+    private val reusablePixels = IntArray(IMAGE_SIZE * IMAGE_SIZE)
+    private val reusableFloatBuffer: FloatBuffer =
+        ByteBuffer.allocateDirect(3 * IMAGE_SIZE * IMAGE_SIZE * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+
     @Volatile
     var lastError: String? = null
         private set
@@ -35,7 +41,11 @@ class ClipEngine(private val context: Context) {
             val visionFile = copyAssetToFilesIfNeeded("vision_encoder.onnx")
             val textFile = copyAssetToFilesIfNeeded("text_encoder.onnx")
 
-            val opts = OrtSession.SessionOptions()
+            val opts = OrtSession.SessionOptions().apply {
+                val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+                setIntraOpNumThreads(cores)
+                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            }
             visionSession = env.createSession(visionFile.absolutePath, opts)
             textSession = env.createSession(textFile.absolutePath, opts)
             lastError = null
@@ -75,7 +85,7 @@ class ClipEngine(private val context: Context) {
 
     suspend fun prepareImageBuffer(uri: Uri): FloatBuffer? = withContext(Dispatchers.IO) {
         try {
-            val bitmap = decodeScaledBitmap(uri, 224)
+            val bitmap = decodeScaledBitmap(uri, IMAGE_SIZE)
             if (bitmap == null) {
                 lastError = "Bitmap çözülemedi"
                 return@withContext null
@@ -97,7 +107,7 @@ class ClipEngine(private val context: Context) {
         }
         try {
             inputBuffer.rewind()
-            val shape = longArrayOf(1, 3, 224, 224)
+            val shape = longArrayOf(1, 3, IMAGE_SIZE.toLong(), IMAGE_SIZE.toLong())
             val inputName = session.inputNames.first()
             OnnxTensor.createTensor(env, inputBuffer, shape).use { tensor ->
                 session.run(mapOf(inputName to tensor)).use { results ->
@@ -146,7 +156,6 @@ class ClipEngine(private val context: Context) {
             }
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-            // Decode near the target size first to avoid allocating a full-resolution bitmap.
             var sample = 1
             val shortestSide = minOf(bounds.outWidth, bounds.outHeight)
             while (shortestSide / (sample * 2) >= targetSize * 2) {
@@ -157,7 +166,6 @@ class ClipEngine(private val context: Context) {
                 BitmapFactory.decodeStream(it, null, opts)
             } ?: return null
 
-            // CLIP expects the shortest edge resized to 224, followed by a centered square crop.
             val scale = targetSize.toFloat() / minOf(decoded.width, decoded.height).toFloat()
             val scaledWidth = (decoded.width * scale).toInt().coerceAtLeast(targetSize)
             val scaledHeight = (decoded.height * scale).toInt().coerceAtLeast(targetSize)
@@ -176,28 +184,21 @@ class ClipEngine(private val context: Context) {
     }
 
     private fun bitmapToNormalizedCHW(bitmap: Bitmap): FloatBuffer {
-        val size = 224
-        val pixels = IntArray(size * size)
-        bitmap.getPixels(pixels, 0, size, 0, 0, size, size)
+        bitmap.getPixels(reusablePixels, 0, IMAGE_SIZE, 0, 0, IMAGE_SIZE, IMAGE_SIZE)
 
-        val mean = floatArrayOf(0.48145466f, 0.4578275f, 0.40821073f)
-        val std = floatArrayOf(0.26862954f, 0.2613026f, 0.27577711f)
-
-        val byteBuf = ByteBuffer.allocateDirect(3 * size * size * 4)
-            .order(ByteOrder.nativeOrder())
-        val buffer = byteBuf.asFloatBuffer()
-        val planeSize = size * size
+        val planeSize = IMAGE_SIZE * IMAGE_SIZE
+        reusableFloatBuffer.clear()
         for (i in 0 until planeSize) {
-            val px = pixels[i]
+            val px = reusablePixels[i]
             val r = ((px shr 16) and 0xFF) / 255f
             val g = ((px shr 8) and 0xFF) / 255f
             val b = (px and 0xFF) / 255f
-            buffer.put(i, (r - mean[0]) / std[0])
-            buffer.put(planeSize + i, (g - mean[1]) / std[1])
-            buffer.put(2 * planeSize + i, (b - mean[2]) / std[2])
+            reusableFloatBuffer.put(i, (r - MEAN_R) / STD_R)
+            reusableFloatBuffer.put(planeSize + i, (g - MEAN_G) / STD_G)
+            reusableFloatBuffer.put(2 * planeSize + i, (b - MEAN_B) / STD_B)
         }
-        buffer.rewind()
-        return buffer
+        reusableFloatBuffer.rewind()
+        return reusableFloatBuffer
     }
 
     private fun extractFirstFloatArray(output: Any?): FloatArray? = when (output) {
@@ -220,6 +221,14 @@ class ClipEngine(private val context: Context) {
     }
 
     companion object {
+        private const val IMAGE_SIZE = 224
+        private const val MEAN_R = 0.48145466f
+        private const val MEAN_G = 0.4578275f
+        private const val MEAN_B = 0.40821073f
+        private const val STD_R = 0.26862954f
+        private const val STD_G = 0.2613026f
+        private const val STD_B = 0.27577711f
+
         fun l2Normalize(vec: FloatArray): FloatArray {
             var sum = 0f
             for (v in vec) sum += v * v
