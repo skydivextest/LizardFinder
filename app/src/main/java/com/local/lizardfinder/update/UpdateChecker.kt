@@ -7,6 +7,8 @@ import com.local.lizardfinder.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -18,8 +20,6 @@ data class AppUpdate(
 )
 
 object UpdateChecker {
-    // Do not use /releases/latest here: GitHub sorts it by publication time,
-    // so overlapping builds can make an older version appear to be "latest".
     private const val REPO_RELEASES_API =
         "https://api.github.com/repos/skydivextest/LizardFinder/releases?per_page=100"
 
@@ -77,7 +77,6 @@ object UpdateChecker {
                     )
                 }
 
-                // Select the numerically newest release, not the most recently published one.
                 val newest = candidates.maxByOrNull { it.buildNumber }
                     ?: return@withContext null
 
@@ -113,18 +112,25 @@ object UpdateChecker {
             }
             val total = conn.contentLength.toLong().coerceAtLeast(1L)
             var downloaded = 0L
-            conn.inputStream.use { input ->
-                apkFile.outputStream().use { output ->
-                    val buffer = ByteArray(16 * 1024)
+            var lastUiUpdate = 0L
+            BufferedInputStream(conn.inputStream, 64 * 1024).use { input ->
+                BufferedOutputStream(apkFile.outputStream(), 64 * 1024).use { output ->
+                    val buffer = ByteArray(64 * 1024)
                     while (true) {
                         val read = input.read(buffer)
                         if (read == -1) break
                         output.write(buffer, 0, read)
                         downloaded += read
-                        onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiUpdate >= 100L || downloaded >= total) {
+                            lastUiUpdate = now
+                            onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                        }
                     }
+                    output.flush()
                 }
             }
+            conn.disconnect()
             if (downloaded <= 0L || !apkFile.exists() || apkFile.length() != downloaded) {
                 apkFile.delete()
                 return@withContext false
