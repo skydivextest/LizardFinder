@@ -33,31 +33,32 @@ object HighRecallMatcher {
         if (clean.isEmpty()) return emptyList()
         return if (clean in setOf("lizard", "kertenkele", "gecko", "reptile")) {
             listOf(
-                "a photo of a lizard or gecko",
-                "a lizard, gecko, or chameleon",
-                "a drawing, illustration, or cartoon of a lizard or gecko",
-                "a 3d render or animated gecko or lizard character"
+                "a lizard",
+                "a gecko",
+                "a chameleon",
+                "a drawing of a lizard"
             )
         } else {
             listOf(
-                "a photo of $clean",
-                "a drawing, illustration, or cartoon of $clean"
+                "a $clean",
+                "a drawing of a $clean"
             )
         }
     }
 
-    // Çizim/karikatür/3D negatifleri kaldırıldı; sadece kertenkele olmayan konular engelleniyor.
     val defaultNegativePrompts = listOf(
-        "a fish, catfish, or sea creature",
+        "a human boy, kid, or baby wearing clothes",
+        "a cat or cute white cat",
+        "a dog",
+        "a fish or catfish",
         "a frog or toad",
-        "football or soccer players in a match",
-        "a sports game or stadium",
-        "a selfie or human face without any lizard",
-        "two people talking or arguing",
-        "a black and white portrait of a person",
+        "football or soccer players",
+        "a selfie or human face",
+        "words on a beach, sand, or island",
+        "a title card, logo, or cave with text",
         "a screenshot of text, chat, or app interface",
+        "a dinosaur",
         "a donkey, horse, or farm animal",
-        "a cat or dog",
         "a bird",
         "food on a plate",
         "a car or vehicle"
@@ -77,11 +78,12 @@ object HighRecallMatcher {
         photos: List<PhotoEmbeddingEntity>,
         positiveEmbeddings: List<FloatArray>,
         negativeEmbeddings: List<FloatArray>,
-        threshold: Float = 0.55f,
-        temperature: Float = 25f
+        threshold: Float = 0.50f,
+        temperature: Float = 18f,
+        minPosSimilarity: Float = 0.23f
     ): List<SearchMatch> {
         return findAllMatchesWithDiagnostics(
-            photos, positiveEmbeddings, negativeEmbeddings, threshold, temperature
+            photos, positiveEmbeddings, negativeEmbeddings, threshold, temperature, minPosSimilarity
         ).first
     }
 
@@ -89,8 +91,9 @@ object HighRecallMatcher {
         photos: List<PhotoEmbeddingEntity>,
         positiveEmbeddings: List<FloatArray>,
         negativeEmbeddings: List<FloatArray>,
-        threshold: Float = 0.55f,
-        temperature: Float = 25f
+        threshold: Float = 0.50f,
+        temperature: Float = 18f,
+        minPosSimilarity: Float = 0.23f
     ): Pair<List<SearchMatch>, SearchDiagnostics> {
         val txtDim = positiveEmbeddings.firstOrNull()?.size ?: 0
         val imgDim = photos.firstOrNull()?.toFloatArray()?.size ?: 0
@@ -126,9 +129,11 @@ object HighRecallMatcher {
                 return@mapNotNull null
             }
 
-            val posScore = validPositive
-                .maxOf { ClipEngine.cosineSimilarity(imgVec, it) }
+            val posScore = validPositive.maxOf { ClipEngine.cosineSimilarity(imgVec, it) }
             if (posScore > maxPosSeen) maxPosSeen = posScore
+
+            // Mutlak benzerlik tabanı: kertenkeleye gerçekten benzemeyenleri ele.
+            if (posScore < minPosSimilarity) return@mapNotNull null
 
             val hardestNegative = negativeEmbeddings
                 .asSequence()
