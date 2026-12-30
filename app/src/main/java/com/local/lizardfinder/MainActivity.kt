@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,6 +34,7 @@ import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.local.lizardfinder.ai.ClipBpeTokenizer
 import com.local.lizardfinder.ai.ClipEngine
+import com.local.lizardfinder.ai.FeedbackStore
 import com.local.lizardfinder.ai.HighRecallMatcher
 import com.local.lizardfinder.ai.SearchMatch
 import com.local.lizardfinder.data.AppDatabase
@@ -103,6 +105,11 @@ fun LizardFinderScreen() {
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
+
+    var rejectedIds by remember(query) {
+        mutableStateOf(FeedbackStore.getRejectedIds(context, query))
+    }
+    var pendingReject by remember { mutableStateOf<SearchMatch?>(null) }
 
     LaunchedEffect(serviceState) {
         if (serviceState.hasUpdate) {
@@ -213,6 +220,45 @@ fun LizardFinderScreen() {
         )
     }
 
+    if (pendingReject != null) {
+        val target = pendingReject!!
+        AlertDialog(
+            onDismissRequest = { pendingReject = null },
+            title = { Text("Emin misiniz?") },
+            text = { Text("Bu görsel 'Bu değil' olarak işaretlenecek ve buna çok benzeyen görseller de sonuçlardan elenecek.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val updatedIds = FeedbackStore.addRejectedId(
+                            context, query, target.photo.mediaId
+                        )
+                        rejectedIds = updatedIds
+                        val rejectedVec = target.photo.toFloatArray()
+                        val remaining = matches.filter { candidate ->
+                            if (candidate.photo.mediaId in updatedIds) return@filter false
+                            val sim = ClipEngine.cosineSimilarity(
+                                candidate.photo.toFloatArray(), rejectedVec
+                            )
+                            sim < 0.80f
+                        }
+                        val autoRemoved = matches.size - remaining.size
+                        matches = remaining
+                        selectedIds = selectedIds.intersect(remaining.map { it.photo.mediaId }.toSet())
+                        statusText = if (autoRemoved > 1) {
+                            "Bu değil olarak işaretlendi (" + (autoRemoved - 1) + " benzer görsel daha elendi)."
+                        } else {
+                            "Bu değil olarak işaretlendi."
+                        }
+                        pendingReject = null
+                    }
+                ) { Text("Evet") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingReject = null }) { Text("İptal") }
+            }
+        )
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -278,6 +324,16 @@ fun LizardFinderScreen() {
                         manualFolderName = null
                     }
                 ) { Text("Galeriye Dön") }
+            }
+            if (rejectedIds.isNotEmpty()) {
+                TextButton(
+                    enabled = !isIndexing && !isSearching,
+                    onClick = {
+                        FeedbackStore.clearRejected(context, query)
+                        rejectedIds = emptySet()
+                        statusText = "Öğrenilen 'Bu değil' kayıtları sıfırlandı."
+                    }
+                ) { Text("Sıfırla (" + rejectedIds.size + ")") }
             }
         }
         if (manualFolderUri != null) {
@@ -367,6 +423,12 @@ fun LizardFinderScreen() {
                             val categoryPhotos = manualFolderPhotos ?: galleryRepo.loadAllPhotos(category = selectedCategory)
                             val categoryIds = categoryPhotos.map { it.mediaId }.toSet()
                             val allIndexed = db.photoEmbeddingDao().getAll()
+                            val currentRejectedIds = FeedbackStore.getRejectedIds(context, cleanQuery)
+                            rejectedIds = currentRejectedIds
+                            val rejectedVecs = allIndexed
+                                .filter { it.mediaId in currentRejectedIds }
+                                .map { it.toFloatArray() }
+
                             val filteredIndexed = allIndexed.filter { it.mediaId in categoryIds }
                             indexedCount = filteredIndexed.size
                             if (filteredIndexed.isEmpty()) {
@@ -376,7 +438,12 @@ fun LizardFinderScreen() {
                                 return@launch
                             }
                             val (found, diag) = HighRecallMatcher.findAllMatchesWithDiagnostics(
-                                filteredIndexed, posVecs, negVecs, threshold
+                                photos = filteredIndexed,
+                                positiveEmbeddings = posVecs,
+                                negativeEmbeddings = negVecs,
+                                threshold = threshold,
+                                rejectedIds = currentRejectedIds,
+                                rejectedVectors = rejectedVecs
                             )
                             matches = found
                             selectedIds = found.map { it.photo.mediaId }.toSet()
@@ -476,6 +543,22 @@ fun LizardFinderScreen() {
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xCCB71C1C))
+                            .clickable { pendingReject = match },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "✕",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
                     Text(
                         text = "%" + matchPct,
                         color = Color.White,
