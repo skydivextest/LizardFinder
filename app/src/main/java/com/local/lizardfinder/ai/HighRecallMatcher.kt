@@ -33,30 +33,32 @@ object HighRecallMatcher {
         if (clean.isEmpty()) return emptyList()
         return if (clean in setOf("lizard", "kertenkele", "gecko", "reptile")) {
             listOf(
-                "a real photograph of a lizard",
-                "a lizard on rocks, ground, or wall",
-                "a close-up photo of a gecko or lizard",
-                "a photo of a reptile"
+                "a photo of a lizard or gecko",
+                "a lizard, gecko, or chameleon",
+                "a drawing, illustration, or cartoon of a lizard or gecko",
+                "a 3d render or animated gecko or lizard character"
             )
         } else {
             listOf(
-                "a real photograph of $clean",
-                "a close-up photo of $clean"
+                "a photo of $clean",
+                "a drawing, illustration, or cartoon of $clean"
             )
         }
     }
 
-    // Dış mekân / taş / manzara ile çakışan sert negatifler yumuşatıldı.
+    // Çizim/karikatür/3D negatifleri kaldırıldı; sadece kertenkele olmayan konular engelleniyor.
     val defaultNegativePrompts = listOf(
-        "a selfie or close-up portrait of a person",
-        "a black and white drawing or historical portrait",
-        "a meme with text on a white background",
-        "black text on a white background",
-        "a screenshot of a phone or chat",
-        "a 3d render or cartoon dinosaur",
-        "an illustration or drawing",
+        "a fish, catfish, or sea creature",
+        "a frog or toad",
+        "football or soccer players in a match",
+        "a sports game or stadium",
+        "a selfie or human face without any lizard",
+        "two people talking or arguing",
+        "a black and white portrait of a person",
+        "a screenshot of text, chat, or app interface",
         "a donkey, horse, or farm animal",
         "a cat or dog",
+        "a bird",
         "food on a plate",
         "a car or vehicle"
     )
@@ -75,8 +77,8 @@ object HighRecallMatcher {
         photos: List<PhotoEmbeddingEntity>,
         positiveEmbeddings: List<FloatArray>,
         negativeEmbeddings: List<FloatArray>,
-        threshold: Float = 0.50f,
-        temperature: Float = 20f
+        threshold: Float = 0.55f,
+        temperature: Float = 25f
     ): List<SearchMatch> {
         return findAllMatchesWithDiagnostics(
             photos, positiveEmbeddings, negativeEmbeddings, threshold, temperature
@@ -87,8 +89,8 @@ object HighRecallMatcher {
         photos: List<PhotoEmbeddingEntity>,
         positiveEmbeddings: List<FloatArray>,
         negativeEmbeddings: List<FloatArray>,
-        threshold: Float = 0.50f,
-        temperature: Float = 20f
+        threshold: Float = 0.55f,
+        temperature: Float = 25f
     ): Pair<List<SearchMatch>, SearchDiagnostics> {
         val txtDim = positiveEmbeddings.firstOrNull()?.size ?: 0
         val imgDim = photos.firstOrNull()?.toFloatArray()?.size ?: 0
@@ -124,28 +126,18 @@ object HighRecallMatcher {
                 return@mapNotNull null
             }
 
-            // En iyi eşleşen pozitif promptu kullan (ortalama gerçek kertenkeleyi aşağı çekmesin).
             val posScore = validPositive
                 .maxOf { ClipEngine.cosineSimilarity(imgVec, it) }
             if (posScore > maxPosSeen) maxPosSeen = posScore
 
-            val negScores = negativeEmbeddings
+            val hardestNegative = negativeEmbeddings
                 .asSequence()
                 .filter { it.size == imgVec.size && !isInvalidVector(it) }
                 .map { ClipEngine.cosineSimilarity(imgVec, it) }
-                .sortedDescending()
-                .take(2)
-                .toList()
+                .maxOrNull() ?: 0f
+            if (hardestNegative > maxNegSeen) maxNegSeen = hardestNegative
 
-            val negBaseline = if (negScores.isEmpty()) {
-                0f
-            } else {
-                val hardest = negScores.first()
-                if (hardest > maxNegSeen) maxNegSeen = hardest
-                negScores.average().toFloat()
-            }
-
-            val margin = posScore - negBaseline
+            val margin = posScore - hardestNegative
             val scaled = (margin * temperature).coerceIn(-30f, 30f)
             val probability = (1.0 / (1.0 + exp(-scaled.toDouble()))).toFloat()
             if (probability > maxProbSeen) maxProbSeen = probability
