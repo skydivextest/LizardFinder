@@ -160,6 +160,18 @@ object AlbumHistoryStore {
         return updated
     }
 
+    fun replacePhotos(context: Context, albumId: String, newPhotos: List<AlbumPhotoRef>): List<AlbumRecord> {
+        val updated = listAlbums(context).map { album ->
+            if (album.id == albumId) {
+                album.copy(photos = newPhotos, updatedAt = System.currentTimeMillis())
+            } else {
+                album
+            }
+        }.sortedByDescending { it.updatedAt }
+        saveAll(context, updated)
+        return updated
+    }
+
     fun deleteAlbum(context: Context, albumId: String): List<AlbumRecord> {
         val updated = listAlbums(context).filterNot { it.id == albumId }
         saveAll(context, updated)

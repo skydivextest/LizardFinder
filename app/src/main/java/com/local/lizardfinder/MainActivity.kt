@@ -637,6 +637,40 @@ fun LizardFinderScreen() {
                         ) { Text("Manuel Ekle") }
                     }
 
+                    OutlinedButton(
+                        enabled = !isAutoBusy && activeAlbum.photos.size > 1,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            scope.launch {
+                                isAutoBusy = true
+                                try {
+                                    albumStatusText = "Aynı/kopya fotoğraflar kontrol ediliyor..."
+                                    val seenHashes = mutableSetOf<String>()
+                                    val unique = mutableListOf<AlbumPhotoRef>()
+                                    var removed = 0
+                                    for (p in activeAlbum.photos) {
+                                        val hash = galleryRepo.computeShortHash(Uri.parse(p.contentUri))
+                                        if (hash == null || seenHashes.add(hash)) {
+                                            unique.add(p)
+                                        } else {
+                                            removed++
+                                        }
+                                    }
+                                    albums = AlbumHistoryStore.replacePhotos(context, activeAlbum.id, unique)
+                                    albumStatusText = if (removed > 0) {
+                                        removed.toString() + " kopya temizlendi (" + unique.size + " benzersiz fotoğraf kaldı)."
+                                    } else {
+                                        "Kopya fotoğraf bulunamadı."
+                                    }
+                                } catch (e: Exception) {
+                                    albumStatusText = "Temizleme hatası: " + (e.message ?: e.javaClass.simpleName)
+                                } finally {
+                                    isAutoBusy = false
+                                }
+                            }
+                        }
+                    ) { Text("Kopyaları Temizle") }
+
                     if (albumStatusText.isNotBlank()) {
                         Text(albumStatusText, style = MaterialTheme.typography.bodySmall)
                     }
