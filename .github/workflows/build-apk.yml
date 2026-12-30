@@ -29,7 +29,7 @@ jobs:
         with:
           python-version: '3.11'
 
-            - name: Cache CLIP ONNX models
+      - name: Cache CLIP ONNX models
         id: onnx-cache
         uses: actions/cache@v4
         with:
